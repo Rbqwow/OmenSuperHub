@@ -55,14 +55,6 @@ namespace OmenSuperHub {
       }
 
       BuildTrayMenu(trayIcon.ContextMenuStrip);
-      // 延迟启动 Raw Input 监听，避免增加托盘初始化耗时
-      var rawInputStartTimer = new System.Windows.Forms.Timer { Interval = 10 };
-      rawInputStartTimer.Tick += (s, e) => {
-        rawInputStartTimer.Stop();
-        rawInputStartTimer.Dispose();
-        StartTrayRawInputListener();
-      };
-      rawInputStartTimer.Start();
 
       // Initialize tooltip update timer
       tooltipUpdateTimer = new System.Timers.Timer(1000); // Set interval to 1 second (low, default)
@@ -1298,9 +1290,6 @@ namespace OmenSuperHub {
       omenKeyPresetCandidatesMenu.DropDownOpening += (s, e) => {
         omenKeyPresetCandidatesMenu.DropDownItems.Clear();
 
-        omenKeyPresetCandidatesMenu.DropDownItems.Add(
-            new ToolStripMenuItem(Strings.scrollHint) { Enabled = false });
-        omenKeyPresetCandidatesMenu.DropDownItems.Add(new ToolStripSeparator());
 
         var selectedPresetKeys = GetOmenKeyPresetCandidateKeys();
         foreach (string presetKey in GetAvailablePresetKeys()) {
