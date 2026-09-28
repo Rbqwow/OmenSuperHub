@@ -69,7 +69,7 @@ namespace OmenSuperHub {
       cpuVoltageCoreTrackBar.Width = 800;
       cpuVoltageCoreValueLabel = new ToolStripMenuItem("") { Enabled = false };
       cpuVoltageCoreTrackBar.ValueChanged += (s, e) => {
-        if (cpuVoltageUiUpdating) return;
+        if (cpuVoltageUiUpdating || uiUpdates.Active) return;
         cpuVoltageCoreValueLabel.Text = CpuVoltageService.FormatOffset(cpuVoltageCoreTrackBar.Value);
         UpdateCheckedState("cpuVoltageCoreGroup", Strings.SetCpuVoltageSlider);
       };
@@ -99,7 +99,7 @@ namespace OmenSuperHub {
       cpuVoltageCacheTrackBar.Width = 800;
       cpuVoltageCacheValueLabel = new ToolStripMenuItem("") { Enabled = false };
       cpuVoltageCacheTrackBar.ValueChanged += (s, e) => {
-        if (cpuVoltageUiUpdating) return;
+        if (cpuVoltageUiUpdating || uiUpdates.Active) return;
         cpuVoltageCacheValueLabel.Text = CpuVoltageService.FormatOffset(cpuVoltageCacheTrackBar.Value);
         UpdateCheckedState("cpuVoltageCacheGroup", Strings.SetCpuVoltageSlider);
       };
@@ -137,7 +137,8 @@ namespace OmenSuperHub {
         } catch (Exception ex) {
           error = ex.Message;
         }
-        uiContext.Post(_ => {
+        uiContext?.Post(_ => {
+          if (_isExiting) return;
           cpuVoltageProbingUi = false;
           cpuVoltageBusyUi = false;
           RefreshCpuVoltageUi();
@@ -158,7 +159,8 @@ namespace OmenSuperHub {
         } catch (Exception ex) {
           error = ex.Message;
         }
-        uiContext.Post(_ => {
+        uiContext?.Post(_ => {
+          if (_isExiting) return;
           cpuVoltageRefreshingUi = false;
           RefreshCpuVoltageUi();
           if (!ok)
@@ -177,7 +179,7 @@ namespace OmenSuperHub {
     }
 
     static void RefreshCpuVoltageUi() {
-      if (cpuVoltageMenu == null) return;
+      if (_isExiting || cpuVoltageMenu == null || cpuVoltageMenu.IsDisposed) return;
 
       // 关键：绝不在这里读取 CpuVoltageService 的加锁属性。
       // Probe() 可能正在连接 XTU3SERVICE，旧代码会让 UI 线程卡在 lock 上，
@@ -336,7 +338,8 @@ namespace OmenSuperHub {
             Error = (ex.InnerException != null ? ex.InnerException.Message : ex.Message)
           };
         }
-        uiContext.Post(_ => {
+        uiContext?.Post(_ => {
+          if (_isExiting) return;
           cpuVoltageBusyUi = false;
           if (!result.Success) {
             cpuVoltageCore = CpuVoltageService.FormatOffset(oldCore);

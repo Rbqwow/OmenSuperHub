@@ -27,18 +27,17 @@ namespace OmenSuperHub {
       if (!IccMaxService.SupportsWmiIccMax(platformSettings))
         return;
 
-      // 非 Intel 平台：保留原有 BIOS WMI 实现。
+      // 非 Intel 平台：保留原有 BIOS WMI 实现，走统一后台串行硬件调度。
       ToolStripMenuItem menu = new ToolStripMenuItem(Strings.IccMaxMenu);
       menu.DropDownItems.Add(CreateMenuItem(Strings.NotSet, "iccMaxGroup", (s, e) => {
         iccMax = "null";
-        SaveConfig("IccMax");
+        UserSettingChanged("IccMax");
       }, true));
       for (int ampere = 150; ampere <= 350; ampere += 20) {
         int currentAmpere = ampere;
         menu.DropDownItems.Add(CreateMenuItem(currentAmpere + " A", "iccMaxGroup", (s, e) => {
           iccMax = currentAmpere + " A";
-          OmenHardware.SetIccMaxByWmi((decimal)currentAmpere);
-          SaveConfig("IccMax");
+          UserSettingChanged("IccMax");
         }, false));
       }
       performanceControlMenu.DropDownItems.Add(menu);
@@ -88,7 +87,7 @@ namespace OmenSuperHub {
       iccMaxTrackBar.Width = 800;
       iccMaxTrackBar.TickFrequency = 1;
       iccMaxTrackBar.ValueChanged += (s, e) => {
-        if (iccMaxUiUpdating) return;
+        if (iccMaxUiUpdating || uiUpdates.Active) return;
         IccMaxXtuInfo info = IccMaxService.XtuInfo;
         decimal amps;
         if (!TryGetIccMaxSliderValue(info, out amps)) return;
@@ -139,7 +138,8 @@ namespace OmenSuperHub {
         } catch (Exception ex) {
           error = ex.Message;
         }
-        uiContext.Post(_ => {
+        uiContext?.Post(_ => {
+          if (_isExiting) return;
           iccMaxProbingUi = false;
           RefreshIccMaxUi();
           IccMaxXtuInfo info = IccMaxService.XtuInfo;
@@ -151,7 +151,7 @@ namespace OmenSuperHub {
     }
 
     static void RefreshIccMaxUi() {
-      if (iccMaxMenu == null) return;
+      if (_isExiting || iccMaxMenu == null || iccMaxMenu.IsDisposed) return;
       IccMaxXtuInfo info = IccMaxService.XtuInfo;
       bool supported = !iccMaxProbingUi && info != null &&
                        info.SupportedValues != null && info.SupportedValues.Length >= 2;
@@ -252,14 +252,15 @@ namespace OmenSuperHub {
         } catch (Exception ex) {
           result = new IccMaxXtuApplyResult { Error = ex.Message };
         }
-        uiContext.Post(_ => {
+        uiContext?.Post(_ => {
+          if (_isExiting) return;
           iccMaxApplyingUi = false;
           if (result.Success) {
             if (persist) {
               iccMax = configValue;
               SaveConfig("IccMax");
             }
-            if (targetItem != null)
+            if (targetItem != null && !targetItem.IsDisposed)
               UpdateCheckedState("iccMaxGroup", null, targetItem);
             if (!string.IsNullOrEmpty(result.Warning))
               Logger.Error("IccMax：" + result.Warning);

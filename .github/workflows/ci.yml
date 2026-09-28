@@ -48,6 +48,9 @@ jobs:
       - name: Restore NuGet packages
         run: nuget restore OmenSuperHub.sln
 
+      - name: Run hardware control regression tests
+        run: dotnet run --project Tests/OmenSuperHub.ControlTests.csproj -c Release
+
       - name: Build solution
         run: msbuild OmenSuperHub.sln /p:Configuration=Release /p:Platform=x64 /m /verbosity:minimal
 
@@ -55,15 +58,21 @@ jobs:
         shell: pwsh
         run: |
           $releaseDir = "bin/x64/Release"
-          $exePath = Join-Path $releaseDir "OmenSuperHub.exe"
+          $artifacts = @(
+            (Join-Path $releaseDir "OmenSuperHub.exe"),
+            (Join-Path $releaseDir "XtuInterface.dll"),
+            (Join-Path $releaseDir "XtuCommon.dll")
+          )
 
-          if (-not (Test-Path $exePath)) {
-            Write-Error "OmenSuperHub.exe not found in $releaseDir"
-            exit 1
+          foreach ($path in $artifacts) {
+            if (-not (Test-Path $path)) {
+              Write-Error "Required release file not found: $path"
+              exit 1
+            }
           }
 
-          Compress-Archive -Path $exePath -DestinationPath "OmenSuperHub-x64.zip" -Force
-          Write-Host "Successfully packaged OmenSuperHub-x64.zip with OmenSuperHub.exe"
+          Compress-Archive -Path $artifacts -DestinationPath "OmenSuperHub-x64.zip" -Force
+          Write-Host "Successfully packaged OmenSuperHub-x64.zip with OmenSuperHub.exe and XTU contract DLLs"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

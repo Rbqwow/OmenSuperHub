@@ -65,10 +65,22 @@ if not exist "%~dp0bin\x64\Release\OmenSuperHub.exe" (
     set "EXIT_CODE=1"
     goto :finish
 )
+if not exist "%~dp0bin\x64\Release\XtuInterface.dll" (
+    echo ERROR: Build completed but XtuInterface.dll was not found.
+    set "EXIT_CODE=1"
+    goto :finish
+)
+if not exist "%~dp0bin\x64\Release\XtuCommon.dll" (
+    echo ERROR: Build completed but XtuCommon.dll was not found.
+    set "EXIT_CODE=1"
+    goto :finish
+)
 
 echo.
 echo Build succeeded:
 echo   "%~dp0bin\x64\Release\OmenSuperHub.exe"
+echo   "%~dp0bin\x64\Release\XtuInterface.dll"
+echo   "%~dp0bin\x64\Release\XtuCommon.dll"
 set "EXIT_CODE=0"
 
 :finish

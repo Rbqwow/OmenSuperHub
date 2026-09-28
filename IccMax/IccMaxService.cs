@@ -15,6 +15,7 @@ namespace OmenSuperHub.IccMax {
 
     private static readonly object Sync = new object();
     private static bool? _isIntelPlatform;
+    private static bool? _isWmiIccMaxSupport;
     private static volatile IccMaxXtuInfo _xtuInfo;
     private static volatile string _xtuError;
     private static volatile bool _xtuProbed;
@@ -51,11 +52,16 @@ namespace OmenSuperHub.IccMax {
           settings.UnleashedModeMaxIccMax <= 0 ||
           settings.UnleashedModeDefaultIccMax <= 0)
         return false;
+      if (_isWmiIccMaxSupport.HasValue)
+        return _isWmiIccMaxSupport.Value;
+      bool value;
       try {
-        return PerformanceControlHelper.IsIccMaxSupport;
+        value = PerformanceControlHelper.IsIccMaxSupport;
       } catch {
-        return false;
+        value = false;
       }
+      _isWmiIccMaxSupport = value;
+      return value;
     }
 
     public static bool ProbeXtu(out string error) {
