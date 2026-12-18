@@ -358,7 +358,7 @@ namespace OmenSuperHub {
       fanControlMenu.DropDownItems.Add(fanValueLabel);
       menu.Items.Add(fanControlMenu);
 
-      performanceControlMenu = new ToolStripMenuItem(Strings.PerfControl);
+      var performanceControlMenu = new ToolStripMenuItem(Strings.PerfControl);
       // 图形模式
       if (supportHotSwitch && nvidiaApiAvailable) {
         if (NvGraphicsMode == GraphicsSwitcherMode.Optimus || NvGraphicsMode == GraphicsSwitcherMode.Hybrid) {
@@ -505,7 +505,21 @@ namespace OmenSuperHub {
       //  }, false));
       //}
       //performanceControlMenu.DropDownItems.Add(pl4Menu);
-      BuildIccMaxMenu();
+      if (cachedWmiIccMaxSupported) {
+        ToolStripMenuItem iccMaxMenu = new ToolStripMenuItem(Strings.IccMaxMenu);
+        iccMaxMenu.DropDownItems.Add(CreateMenuItem(Strings.NotSet, "iccMaxGroup", (s, e) => {
+          iccMax = "null";
+          UserSettingChanged("IccMax");
+        }, true));
+        for (int ampere = 150; ampere <= 350; ampere += 20) {
+          int currentAmpere = ampere;
+          iccMaxMenu.DropDownItems.Add(CreateMenuItem(currentAmpere + " A", "iccMaxGroup", (s, e) => {
+            iccMax = currentAmpere + " A";
+            UserSettingChanged("IccMax");
+          }, false));
+        }
+        performanceControlMenu.DropDownItems.Add(iccMaxMenu);
+      }
       if (cachedLoadLineSupported) {
         ToolStripMenuItem acLoadLineMenu = new ToolStripMenuItem(Strings.AcLoadLineMenu);
         acLoadLineMenu.DropDownItems.Add(CreateMenuItem(Strings.NotSet, "acLoadLineGroup", (s, e) => {
@@ -578,8 +592,6 @@ namespace OmenSuperHub {
         cpuPowerMenu.DropDownItems.Add(cpuPowerValueLabel);
         performanceControlMenu.DropDownItems.Add(cpuPowerMenu);
       }
-
-      BuildCpuVoltageMenu();
 
       ToolStripMenuItem gpuPowerMenu = new ToolStripMenuItem(Strings.GpuPowerControlMenu);
 

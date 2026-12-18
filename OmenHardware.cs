@@ -829,23 +829,6 @@ namespace OmenSuperHub {
     //}
 
     public static byte[] SendOmenBiosWmi(uint commandType, byte[] data, int outputSize, uint command = 0x20008, Func<bool> shouldStart = null) {
-      return SendOmenBiosWmiCore(commandType, data, outputSize, command, shouldStart, out _, out _);
-    }
-
-    /// <summary>
-    /// 与 SendOmenBiosWmi 相同，复用串行化屏障与原生 WMI 回退，但额外返回 BIOS 的 rwReturnCode 和失败原因。
-    /// 降电压需要区分“命令被 BIOS 拒绝”和“WMI 本身不可用”。
-    /// </summary>
-    public static byte[] SendOmenBiosWmiEx(uint commandType, byte[] data, int outputSize, uint command,
-                                           out uint returnCode, out string error) {
-      return SendOmenBiosWmiCore(commandType, data, outputSize, command, null, out returnCode, out error);
-    }
-
-    private static byte[] SendOmenBiosWmiCore(uint commandType, byte[] data, int outputSize, uint command,
-                                              Func<bool> shouldStart, out uint returnCode, out string error) {
-      returnCode = uint.MaxValue;
-      error = null;
-
       // ── 串行化屏障 ────────────────────────────────────────────────────────
       // 超时仅限制等待串行化屏障，不限制已经进入 InvokeMethod 的原生调用。
       // 调用图约定：SendOmenBiosWmi 自身不调用任何其它会间接回到本方法的包装函数
@@ -854,11 +837,9 @@ namespace OmenSuperHub {
       try {
         acquired = _biosWmiGate.Wait(BiosWmiGateTimeoutMs);
       } catch (ObjectDisposedException) {
-        error = "BIOS WMI gate disposed";
         return null;   // 应用已退出，放弃本次下发
       }
       if (!acquired) {
-        error = $"获取 EC 总线串行化屏障超时 {BiosWmiGateTimeoutMs}ms";
         Logger.Error(": SendOmenBiosWmi:- Skipped: 获取 EC 总线串行化屏障超时 "
                      + BiosWmiGateTimeoutMs + "ms" + $"(CommandType=0x{commandType:X2})", $"bios.gate.{commandType:X}");
         return null;
@@ -871,10 +852,7 @@ namespace OmenSuperHub {
       Func<bool> current = () => (shouldStart == null || shouldStart()) && (CommandGuard == null || CommandGuard());
 
       try {
-        if (!current()) {
-          error = "BIOS WMI call cancelled";
-          return null;
-        }
+        if (!current()) return null;
         if (!usedNative) {
           try {
             output = SendCimBiosWmi(command, commandType, data, outputSize, current, ref invoked);
@@ -901,34 +879,13 @@ namespace OmenSuperHub {
 
       if (nativeActivated)
         Logger.Info("HP WMI class definitions unavailable; validated the firmware GUID and switched to native BIOS WMI", "bios.native-transport");
-      if (output != null) {
-        returnCode = 0;
-        return output;
-      }
-
-      var rejected = pendingException as BiosReturnCodeException;
-      if (rejected != null) {
-        returnCode = rejected.ReturnCode;
-        string suffix = "";
-        switch (returnCode) {
-          case 0x03: suffix = " - Command Not Available"; break;
-          case 0x05: suffix = " - Input or Output Size Too Small"; break;
-        }
-        error = $"BIOS rwReturnCode=0x{returnCode:X2}{suffix}";
-      } else if (pendingException != null) {
-        error = pendingException.Message;
-      } else if (!current()) {
-        error = "BIOS WMI call cancelled";
-      } else {
-        error = usedNative ? "Missing BIOS instance or empty response" : "hpqBIntM WMI class not found";
-      }
-
-      if (current()) {
-        string detail = rejected != null ? error : pendingException?.ToString() ?? error;
+      if (output == null && current()) {
+        var rejected = pendingException as BiosReturnCodeException;
+        string detail = rejected != null ? rejected.Message : pendingException?.ToString() ?? "Missing BIOS instance or empty response";
         Logger.Error($"BIOS command=0x{command:X}, type=0x{commandType:X}, transport={(usedNative ? "native" : "CIM")}: {detail}",
           $"bios.{command:X}.{commandType:X}.{(rejected != null ? rejected.ReturnCode.ToString() : pendingException?.GetType().Name ?? "empty")}");
       }
-      return null;
+      return output;
     }
 
     private static byte[] SendCimBiosWmi(uint command, uint commandType, byte[] data, int outputSize, Func<bool> current, ref bool invoked) {

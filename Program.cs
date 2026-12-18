@@ -18,8 +18,6 @@ using Hp.Bridge.Client.SDKs.PerformanceControl.DataStructure;
 using HP.Omen.Core.Model.Device.Enums;
 using HP.Omen.Core.Model.Device.Models;
 using Microsoft.Win32;
-using OmenSuperHub.CpuVoltage;
-using OmenSuperHub.IccMax;
 using static HP.Omen.Core.Model.Device.Models.GraphicsSwitcherHelper;
 using static OmenSuperHub.GpuAppManager;
 using static OmenSuperHub.OmenHardware;
@@ -80,7 +78,6 @@ namespace OmenSuperHub {
     static ToolStripMenuItem ambientSensorMenu;
     static ToolStripMenuItem pchSensorMenu;
     static ToolStripMenuItem vrSensorMenu;
-    static ToolStripMenuItem performanceControlMenu;
     static ToolStripTrackBar fanTrackBar, cpuPowerTrackBar, tppTrackBar, textSizeTrackBar;
     static ToolStripMenuItem fanValueLabel, cpuPowerValueLabel, tppValueLabel, textSizeLabel;
 
@@ -89,6 +86,7 @@ namespace OmenSuperHub {
     static string systemSSID, sku, biosVersion;
     static bool supportHotSwitch = false;
     static bool isCPUPowerControlSupported = false, isAmbientSensorSupported = false;
+    static bool cachedWmiIccMaxSupported = false;
     static DeviceEnums.DeviceType deviceType;
     static string deviceDisplayName;
     static int cycleNumber;
@@ -172,8 +170,7 @@ namespace OmenSuperHub {
           //isCPUPowerControlSupported = IsPowerControlSupported(deviceType); // 似乎不准确
           InitPlatformMaxFanSpeed();
           InitMaxTemp();
-          IccMaxService.IsIntelPlatform();
-          IccMaxService.SupportsWmiIccMax(platformSettings);
+          cachedWmiIccMaxSupported = IsWmiIccMaxSupported(platformSettings);
         });
         var t2 = Task.Run(() => {
           biosVersion = GetBiosVersion();
@@ -227,7 +224,6 @@ namespace OmenSuperHub {
         fanControlTimer = new System.Threading.Timer(_ => EvaluateFan(), null, Timeout.Infinite, Timeout.Infinite);
 
         RestoreConfig();
-        RefreshCpuVoltageUi();
         if (runtimeTarget == null) { LoadFanConfig(fanTable + ".txt"); CommitSettings(); }
         tooltipUpdateTimer.Start();
         fanControlTimer.Change(0, 1000);
@@ -363,6 +359,28 @@ namespace OmenSuperHub {
         }
       } catch { }
       return false;
+    }
+
+    static bool IsWmiIccMaxSupported(PlatformSettings settings) {
+      if (settings == null)
+        return false;
+      bool isIntel;
+      try {
+        isIntel = PerformanceControlHelper.IsIntelPlatform;
+      } catch {
+        isIntel = HasIntelCpu();
+      }
+      if (isIntel)
+        return false;
+      if (settings.UnleashedModeMinIccMax <= 0 ||
+          settings.UnleashedModeMaxIccMax <= 0 ||
+          settings.UnleashedModeDefaultIccMax <= 0)
+        return false;
+      try {
+        return PerformanceControlHelper.IsIccMaxSupport;
+      } catch {
+        return false;
+      }
     }
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
@@ -853,7 +871,6 @@ namespace OmenSuperHub {
         lock (infoTaskGate) extra = infoTask;
         try {
           await Task.WhenAll(StopHardwareAsync(), fileWriter.StopAsync(), extra,
-            Task.Run(() => CpuVoltageService.Shutdown()),
             monitorLifetime.CloseAsync(() => libreComputer.Close()));
         } catch (Exception ex) { Logger.Error(ex.ToString(), "shutdown"); }
         if (OmenKeyActions.UsesPipe(omenKey)) await Task.Run(() => OmenKeyOff());

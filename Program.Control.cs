@@ -4,8 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using OmenSuperHub.Control;
-using OmenSuperHub.CpuVoltage;
-using OmenSuperHub.IccMax;
 
 namespace OmenSuperHub {
   static partial class Program {
@@ -93,7 +91,7 @@ namespace OmenSuperHub {
       hardwareDispatcher.Submit(new SettingsTarget(target.Revision, target.FanGeneration,
         isCPUPowerControlSupported ? ManagedNumber(cpuPower, " W", 5, 254) : null,
         (tgpPower == "on" ? "1" : "0") + "," + (ppabPower == "on" ? "1" : "0") + "," + (dState == "normal" ? "1" : "2"),
-        IccMaxService.SupportsWmiIccMax(platformSettings) ? ManagedNumber(iccMax, " A", 150, 350) : null,
+        cachedWmiIccMaxSupported ? ManagedNumber(iccMax, " A", 150, 350) : null,
         ManagedNumber(acLoadline, "", 1, 255),
         ManagedNumber(tppPower, " W", 20, 254)), debounce, waitForFan: true, replay: replay);
       Volatile.Write(ref runtimeTarget, target);
@@ -104,12 +102,7 @@ namespace OmenSuperHub {
       SaveConfig(name);
       CommitSettings(debounce, name == "FanControl" && !debounce.HasValue ? ReplayScope.Fan : ReplayScope.None);
     }
-    static void RequestPresetHardwareApply() {
-      CommitSettings(replay: ReplayScope.Settings);
-      CpuVoltageService.ApplyFromConfigAsync();
-      if (IccMaxService.IsIntelPlatform())
-        ApplyIccMaxFromConfig();
-    }
+    static void RequestPresetHardwareApply() { CommitSettings(replay: ReplayScope.Settings); }
     static void RestorePowerConfig() { CommitSettings(replay: ReplayScope.All); }
     static void SetCleaning(string mode) { cleaningMode = mode; CommitSettings(); }
     static void RenderOtherSettings() {

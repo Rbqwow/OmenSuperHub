@@ -147,16 +147,11 @@ namespace OmenSuperHub {
 <h2>📦 OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} 更新说明</h2>
 <div class='update-list'>
 <p><strong>新增：</strong></p>
-<li>✨ 新增CPU降电压：支持BIOS与XTU路径，XTU可独立设置Core/Cache</li>
-<li>✨ Intel平台新增XTU IccMax控制，其他平台保留WMI路径</li>
-<li>✨ 新增日志大小限制与滚动备份，启动时自动更新机型及硬件信息头</li>
-<p><strong>优化：</strong></p>
-<li>⚡ 托盘滚轮切换预设改用Raw Input，移除全局鼠标钩子<a href='https://github.com/breadeding/OmenSuperHub/issues/82'> (#82)</a></li>
+<li>✨ 启动时自动在日志头部更新机型及硬件信息，轮转备份时保留诊断头</li>
 <p><strong>修复：</strong></p>
 <li>🐛 修复托盘滑块越界导致的崩溃<a href='https://github.com/breadeding/OmenSuperHub/pull/97'> (#97)</a></li>
-<li>🐛 修复Windows 26300下DB解锁失败<a href='https://github.com/breadeding/OmenSuperHub/issues/111'> (#111)</a></li>
 <li>🐛 修复除尘停止后风扇可能未恢复正转的问题</li>
-<li>🐛 修复NvidiaApi.dll加载失败导致启动中断的问题；失败时仅禁用最大帧率和热切换</li>
+<li>🐛 修复NvidiaApi.dll加载失败导致启动中断的问题；失败时仅禁用热切换</li>
 </div>
 
 <p>本项目已开源至 Github：<a href='https://github.com/breadeding/OmenSuperHub'>https://github.com/breadeding/OmenSuperHub</a></p>
@@ -180,8 +175,7 @@ namespace OmenSuperHub {
 <p>(3) IccMax是CPU的最大电流限值；</p>
 <p>(4) AC Load Line通过调整CPU电压补偿负载下的电压降；</p>
 <p>(5) 显卡功耗=BTGP+CTGP+DB/Ppab，开启CTGP和DB才能获得最大GPU性能；</p>
-<p>(6) 修改CPU功率会同时修改PL1与PL2；</p>
-<p>(7) CPU降电压支持 BIOS 与 XTU 两条路径：BIOS 仅 Core；XTU 直连 XTU3SERVICE，可分别设置 Core/Cache，无需安装支持包。首次写入前会显示一次风险确认和 BIOS 重置指引（关机后长按电源键约 25 秒，松开后等待几分钟，BIOS将自动重置）；BIOS 写入后需重启生效，“不设置”不会写入电压。</p>
+<p>(6) 修改CPU功率会同时修改PL1与PL2。</p>
 
 <h2>四. “硬件监控”菜单说明</h2>
 <p>(1) 可选择开启或关闭对应的监控信息，注意如果使用混合模式，在不使用GPU时应关闭GPU监控，否则可能会导致功耗增加。</p>
@@ -214,16 +208,11 @@ namespace OmenSuperHub {
 <h2>📦 OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} 更新說明</h2>
 <div class='update-list'>
 <p><strong>新增：</strong></p>
-<li>✨ 新增CPU降電壓：支援BIOS與XTU路徑，XTU可獨立設定Core/Cache</li>
-<li>✨ Intel平台新增XTU IccMax控制，其他平台保留WMI路徑</li>
-<li>✨ 新增日誌大小限制與循環備份，啟動時自動更新機型及硬體資訊標頭</li>
-<p><strong>優化：</strong></p>
-<li>⚡ 托盤滾輪切換預設改用Raw Input，移除全域滑鼠鉤子<a href='https://github.com/breadeding/OmenSuperHub/issues/82'> (#82)</a></li>
+<li>✨ 啟動時自動在日誌頂部更新機型及硬體資訊，輪替備份時保留診斷標頭</li>
 <p><strong>修復：</strong></p>
 <li>🐛 修復托盤滑桿越界導致的當機<a href='https://github.com/breadeding/OmenSuperHub/pull/97'> (#97)</a></li>
-<li>🐛 修復Windows 26300下DB解鎖失敗<a href='https://github.com/breadeding/OmenSuperHub/issues/111'> (#111)</a></li>
 <li>🐛 修復除塵停止後風扇可能未恢復正轉的問題</li>
-<li>🐛 修復NvidiaApi.dll載入失敗導致啟動中斷的問題；失敗時僅停用最大幀率與熱切換</li>
+<li>🐛 修復NvidiaApi.dll載入失敗導致啟動中斷的問題；失敗時僅停用熱切換</li>
 </div>
 
 <p>本專案已開源至 Github：<a href='https://github.com/breadeding/OmenSuperHub'>https://github.com/breadeding/OmenSuperHub</a></p>
@@ -247,8 +236,7 @@ namespace OmenSuperHub {
 <p>(3) IccMax是CPU的最大電流限值；</p>
 <p>(4) AC Load Line透過調整CPU電壓補償負載下的電壓降；</p>
 <p>(5) 顯示卡功耗=BTGP+CTGP+DB/Ppab，開啟CTGP和DB才能獲得最大GPU效能；</p>
-<p>(6) 修改CPU功率會同時修改PL1與PL2；</p>
-<p>(7) CPU降電壓支援 BIOS 與 XTU 兩條路徑：BIOS 僅 Core；XTU 直連 XTU3SERVICE，可分別設定 Core/Cache，無需安裝支援包。首次寫入前會顯示一次風險確認和 BIOS 重置指引（關機後長按電源鍵約 25 秒，鬆開後等待幾分鐘，BIOS將自動重置）；BIOS 寫入後需重新開機生效，「不設定」不會寫入電壓。</p>
+<p>(6) 修改CPU功率會同時修改PL1與PL2。</p>
 
 <h2>四. 「硬體監控」選單說明</h2>
 <p>(1) 可選擇開啟或關閉對應的監控訊息，注意如果使用混合模式，在不使用GPU時應關閉GPU監控，否則可能會導致功耗增加。</p>
@@ -281,16 +269,11 @@ namespace OmenSuperHub {
 <h2>📦 OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} Changelog</h2>
 <div class='update-list'>
 <p><strong>New Features:</strong></p>
-<li>✨ Added CPU undervolting with BIOS and XTU paths, with independent Core/Cache control via XTU</li>
-<li>✨ Added XTU IccMax control on Intel platforms while retaining the WMI path on other platforms</li>
-<li>✨ Added log size limits and rotating backups, plus a startup header that refreshes system and hardware details</li>
-<p><strong>Improvements:</strong></p>
-<li>⚡ Tray-wheel preset switching now uses Raw Input instead of a global mouse hook<a href='https://github.com/breadeding/OmenSuperHub/issues/82'> (#82)</a></li>
+<li>✨ Added a startup hardware info header preserved across log rotation</li>
 <p><strong>Fixes:</strong></p>
 <li>🐛 Fixed crashes caused by out-of-range tray slider values<a href='https://github.com/breadeding/OmenSuperHub/pull/97'> (#97)</a></li>
-<li>🐛 Fixed DB unlock failures on Windows build 26300<a href='https://github.com/breadeding/OmenSuperHub/issues/111'> (#111)</a></li>
 <li>🐛 Fixed fans potentially failing to return to forward rotation after cleaning stops</li>
-<li>🐛 Fixed NvidiaApi.dll load failures blocking startup; only Max Frame Rate and Hot Switch are now disabled on failure</li>
+<li>🐛 Fixed NvidiaApi.dll load failures blocking startup; only Hot Switch is now disabled on failure</li>
 </div>
 
 <p>This project is open-source on Github: <a href='https://github.com/breadeding/OmenSuperHub'>https://github.com/breadeding/OmenSuperHub</a></p>
@@ -314,8 +297,7 @@ namespace OmenSuperHub {
 <p>(3) IccMax: maximum CPU current limit for the voltage regulator;</p>
 <p>(4) AC Load Line: load-line calibration adjusts CPU voltage to compensate voltage droop;</p>
 <p>(5) GPU TDP = BTGP + CTGP + DB/Ppab. Enable CTGP and DB for maximum GPU performance;</p>
-<p>(6) CPU power changes set both PL1 and PL2;</p>
-<p>(7) CPU undervolting supports BIOS and XTU paths: BIOS controls Core only; XTU connects directly to XTU3SERVICE and can set Core/Cache independently, with no support pack required. Before the first write, a one-time risk confirmation and a BIOS reset guide appear (shut down, hold the power button for about 25 seconds, release it, wait a few minutes, and the BIOS will reset automatically). BIOS changes take effect after a reboot; Not set writes nothing.</p>
+<p>(6) CPU power changes set both PL1 and PL2.</p>
 
 <h2>4. HW Monitor menu</h2>
 <p>(1) You can choose to enable or disable the corresponding monitoring information. Note that if you are using hybrid mode, you should disable GPU monitoring when the GPU is not in use; otherwise, power consumption may increase.</p>
