@@ -5,6 +5,8 @@ using System.IO;
 using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -88,7 +90,6 @@ namespace OmenSuperHub {
 
     private static void ActivateForm(Form form) {
       if (form == null || form.IsDisposed) return;
-      AppTheme.Apply(form);
       if (form.WindowState == FormWindowState.Minimized) {
         form.WindowState = FormWindowState.Normal;
       }
@@ -112,10 +113,13 @@ namespace OmenSuperHub {
       }
     }
 
-    static void HandleOmenKeyAction() {
-      if (!omenKeyTriggered) return;
-
-      omenKeyTriggered = false;
+    /// <summary>
+    /// 在 UI 线程上执行当前绑定的 OMEN 键动作。
+    /// 不再依赖 100ms 轮询定时器与 omenKeyTriggered 布尔桥接，
+    /// 改由管道监听任务经 uiContext.Post 直接派发到本方法。
+    /// </summary>
+    static void ExecuteOmenKeyAction() {
+      if (_isExiting) return;
       switch (omenKey) {
         case OmenKeyActions.Overlay:
           ToggleFloatingBar();
@@ -132,9 +136,20 @@ namespace OmenSuperHub {
       }
     }
 
+    /// <summary>
+    /// 把 OMEN 键触发事件从后台管道线程派发到 UI 线程（事件驱动，无轮询）。
+    /// uiContext 尚未就绪（启动早期）或已失效时安全丢弃本次触发。
+    /// </summary>
+    static void DispatchOmenKeyAction() {
+      if (_isExiting) return;
+      var ctx = uiContext;
+      if (ctx == null) return;   // 启动早期窗口：此时 OMEN 键订阅尚未建立，不会真正丢事件
+      ctx.Post(_ => ExecuteOmenKeyAction(), null);
+    }
+
     static void ApplyOmenKeyAction(string action, bool save = true) {
       omenKey = OmenKeyActions.IsKnown(action) ? action : OmenKeyActions.Default;
-      checkFloatingTimer.Enabled = OmenKeyActions.UsesPipe(omenKey);
+      // 原 checkFloatingTimer.Enabled = OmenKeyActions.UsesPipe(omenKey) 已随轮询定时器一并移除
 
       OmenKeyOff();
       if (omenKey != OmenKeyActions.None)
@@ -326,9 +341,7 @@ namespace OmenSuperHub {
         UpdateTrayIconText();
       }
 
-      // 当鼠标不悬停在托盘图标上时才通知
-      if (GetTrayIconRect().IsEmpty || !GetTrayIconRect().Contains(Control.MousePosition))
-        ShowOmenKeyPresetNotification();
+      ShowOmenKeyPresetNotification();
     }
 
     static void ShowOmenKeyPresetNotification() {
@@ -939,42 +952,71 @@ namespace OmenSuperHub {
     static CancellationTokenSource _pipeCts;
 
     static void RequestExitFromPipe() {
-      exitRequested = true;
+      bool shouldPost;
+      lock (exitSyncGate) {
+        exitRequested = true;
+        shouldPost = messageLoopReady;
+      }
       SynchronizationContext context = uiContext;
-      if (context != null)
+      if (shouldPost && context != null)
         context.Post(_ => Exit(), null);
+    }
+
+    /// <summary>
+    /// 命名管道异步监听任务。
+    ///
+    /// 原实现使用无超时的同步 `pipeServer.WaitForConnection()`：该重载不支持
+    /// CancellationToken，`_pipeCts.Cancel()` 无法解除内核级阻塞，退出时后台线程
+    /// 只能依赖进程强杀；同时消息消费依赖 100ms UI 轮询定时器拉取静态布尔量。
+    ///
+    /// 现改为：
+    ///   - `PipeOptions.Asynchronous` + `await WaitForConnectionAsync(token)`，可被取消；
+    ///   - 消息到达后经 `uiContext.Post` 直接事件驱动派发到 UI 线程，废除 100ms 轮询；
+    ///   - 异常分支加入退避，避免异常时忙循环。
+    /// </summary>
+    static PipeSecurity CreateOmenPipeSecurity() {
+      var security = new PipeSecurity();
+      // 仅允许 SYSTEM（Session 0 启动实例及 WMI OMEN 键消费者）与提权管理员（跨会话 --relaunch 交接）访问。
+      security.AddAccessRule(new PipeAccessRule(
+        new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+        PipeAccessRights.FullControl,
+        AccessControlType.Allow));
+      security.AddAccessRule(new PipeAccessRule(
+        new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+        PipeAccessRights.FullControl,
+        AccessControlType.Allow));
+      return security;
     }
 
     static void getOmenKeyTask() {
       _pipeCts = new CancellationTokenSource();
       var token = _pipeCts.Token;
+      PipeSecurity pipeSecurity = CreateOmenPipeSecurity();
       System.Threading.Tasks.Task.Run(async () => {
-        int consecutiveFailures = 0;
         while (!token.IsCancellationRequested) {
           try {
-            using (var pipeServer = new NamedPipeServerStream("OmenSuperHubPipe", PipeDirection.In)) {
+            using (var pipeServer = new NamedPipeServerStream(
+                       "OmenSuperHubPipe", PipeDirection.In, 1,
+                       PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
+                       0, 0, pipeSecurity)) {
               await pipeServer.WaitForConnectionAsync(token).ConfigureAwait(false);
-              consecutiveFailures = 0;
               using (var reader = new StreamReader(pipeServer)) {
                 string message = await reader.ReadToEndAsync().ConfigureAwait(false);
                 if (string.Equals(message.Trim(), InstanceShutdownMessage, StringComparison.Ordinal)) {
                   RequestExitFromPipe();
-                } else if (message.Contains("OmenKeyTriggered") && !omenKeyTriggered) {
-                  omenKeyTriggered = true;
+                } else if (message.Contains("OmenKeyTriggered")) {
+                  DispatchOmenKeyAction();
                 }
               }
             }
+          } catch (OperationCanceledException) {
+            break;
           } catch (Exception) when (token.IsCancellationRequested) {
             break;
           } catch (Exception ex) {
-            consecutiveFailures++;
-            Logger.Error("Pipe error: " + ex.Message);
-            if (consecutiveFailures >= 3) {
-              Logger.Error("Pipe listener disabled after repeated failures.");
-              break;
-            }
+            Logger.Error("Pipe error: " + ex.Message, "omenkey.pipe");
+            // 管道被占用等持久错误不能形成无等待重试，避免后台线程占满 CPU。
             try {
-              // 管道被占用等持久错误不能形成无等待重试，避免后台线程占满 CPU。
               await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
             } catch (OperationCanceledException) {
               break;

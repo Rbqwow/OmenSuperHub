@@ -1,65 +1,24 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Management;
 using System.Reflection;
-using System.Text;
-using System.Threading;
-using System.Web.Script.Serialization;
+using System.Security.Principal;
 using Hp.Bridge.Client.SDKs.PerformanceControl.DataStructure;
-using HP.Omen.Core.Common.NVidiaApi;
 using HP.Omen.Core.Common.PowerControl.Enum;
 using HP.Omen.Core.Model.Device.Models;
 using Microsoft.Win32;
 using Microsoft.Win32.TaskScheduler;
-using OmenSuperHub.CpuVoltage;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using static OmenSuperHub.GpuAppManager;
 using static OmenSuperHub.OmenHardware;
 
 namespace OmenSuperHub {
   static partial class Program {
-    private static List<int> frameRateMap = new List<int>();
-
-    private static void InitFrameRateMap() {
-      frameRateMap.Clear();
-
-      frameRateMap.Add(0); // index 0 = 0
-
-      for (int v = 1; v <= 5; v += 1)
-        frameRateMap.Add(v);
-
-      for (int v = 5; v <= 60; v += 5)
-        frameRateMap.Add(v);
-
-      for (int v = 60; v <= 240; v += 10)
-        frameRateMap.Add(v);
-
-      for (int v = 240; v <= 1000; v += 20)
-        frameRateMap.Add(v);
-    }
-
-    private static int IndexToFrameRate(int index) {
-      if (index < 0) return 0;
-      if (index >= frameRateMap.Count) return frameRateMap[frameRateMap.Count - 1];
-      return frameRateMap[index];
-    }
-
-    private static int FrameRateToIndex(int value) {
-      int bestIndex = 0;
-      int bestDiff = int.MaxValue;
-
-      for (int i = 0; i < frameRateMap.Count; i++) {
-        int diff = Math.Abs(frameRateMap[i] - value);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          bestIndex = i;
-        }
-      }
-
-      return bestIndex;
-    }
-
     /// <summary>
     /// 获取当前系统 UI 语言对应的语言代码（zh-CN / zh-TW / en）
     /// 若无法匹配，返回 "en"
@@ -89,7 +48,7 @@ namespace OmenSuperHub {
     }
 
     /// <summary>
-    /// 从注册表加载设备信息缓存（deviceDisplayName / cycleNumber / deviceType / supportDojo）及 alreadyRead。
+    /// 从注册表加载设备信息缓存（deviceDisplayName / cycleNumber / deviceType）及 alreadyRead。
     /// 若注册表中无对应设备信息项，则从 DeviceModel 获取后写入注册表供后续启动使用。
     /// </summary>
     static void LoadDeviceInfoFromRegistry() {
@@ -103,19 +62,16 @@ namespace OmenSuperHub {
             string cachedName = key.GetValue("DeviceDisplayName") as string;
             object cachedCycle = key.GetValue("CycleNumber");
             string cachedType = key.GetValue("DeviceType") as string;
-            object cachedDojo = key.GetValue("SupportDojo");
             string cachedSSID = key.GetValue("SystemSSID") as string;
             string cachedSku = key.GetValue("Sku") as string;
 
             if (!string.IsNullOrEmpty(cachedName)
               && cachedCycle != null
               && !string.IsNullOrEmpty(cachedType)
-              && cachedDojo != null
               && !string.IsNullOrEmpty(cachedSSID)
-              && !string.IsNullOrEmpty(cachedSku)) {
+              && cachedSku != null) {
               deviceDisplayName = cachedName;
               cycleNumber = (int)cachedCycle;
-              supportDojo = ((int)cachedDojo) != 0;
               systemSSID = cachedSSID;
               sku = cachedSku;
               if (Enum.TryParse<DeviceEnums.DeviceType>(cachedType, out var parsedType))
@@ -142,123 +98,147 @@ namespace OmenSuperHub {
         System.Threading.Tasks.Task.Delay(2000).ContinueWith(_ => FetchAndCacheDeviceInfo());
     }
 
-    private sealed class PlatformSkuEntry {
-      public string SSID { get; set; }
-      public string Sku { get; set; }
-      public string DefaultSkuCpuPart { get; set; }
-      public string DefaultSkuGpuPart { get; set; }
-      public string DefaultSkuAdapterPart { get; set; }
-      public object GetSkuCpuPart { get; set; }
-      public object GetSkuGpuPart { get; set; }
-      public object GetSkuAdapterPart { get; set; }
-      public bool DistinguishIrAndBoard { get; set; }
-
-      public bool HasDynamicSku {
-        get {
-          return !string.IsNullOrEmpty(DefaultSkuCpuPart) ||
-            !string.IsNullOrEmpty(DefaultSkuGpuPart) ||
-            !string.IsNullOrEmpty(DefaultSkuAdapterPart) ||
-            GetSkuCpuPart != null || GetSkuGpuPart != null || GetSkuAdapterPart != null ||
-            DistinguishIrAndBoard;
-        }
-      }
-    }
-
-    private static readonly object platformSkuEntriesLock = new object();
-    private static List<PlatformSkuEntry> platformSkuEntries;
-
-    static string ReadEmbeddedResourceText(Assembly assembly, string resourceName) {
-      using (var stream = assembly.GetManifestResourceStream(resourceName)) {
-        if (stream == null)
-          throw new FileNotFoundException($"找不到嵌入资源 {resourceName}", resourceName);
-        using (var reader = new StreamReader(stream))
-          return reader.ReadToEnd();
-      }
-    }
-
-    // 与官方 GetPlatformSettings 读取同一份配置，但避免为简单 JSON 初始化整套 Helper 和 JSON.NET。
+    // 直接用已嵌入的 Newtonsoft.Json 读取 HP 资源配置，彻底绕过 PerformanceControlHelper 及其
+    // OmenHsaClient 静态构造对 IntelXTUSDK.dll 的隐式依赖。
     static PlatformSettings LoadPlatformSettings(string platform, string platformSku) {
+      if (string.IsNullOrEmpty(platform))
+        return null;
       try {
         string resourceName = "HP.Omen.Core.Common.PowerControl.JSON." + platform +
           (string.IsNullOrEmpty(platformSku) ? "" : "_" + platformSku) + ".json";
-        Assembly commonAssembly = AppDomain.CurrentDomain.GetAssemblies()
-          .FirstOrDefault(x => x.GetName().Name == "HP.Omen.Core.Common") ??
-          Assembly.Load("HP.Omen.Core.Common");
-        string json = ReadEmbeddedResourceText(commonAssembly, resourceName);
-        return new JavaScriptSerializer().Deserialize<PlatformSettings>(json);
+        Assembly commonAssembly = typeof(ThermalPolicyVersion).Assembly;
+        using (var stream = commonAssembly.GetManifestResourceStream(resourceName)) {
+          if (stream == null)
+            return null;
+          using (var reader = new StreamReader(stream))
+            return JsonConvert.DeserializeObject<PlatformSettings>(reader.ReadToEnd());
+        }
       } catch (Exception ex) {
-        Logger.Error($"平台设置轻量加载失败，回退官方实现: {ex.Message}");
-        return PerformanceControlHelper.GetPlatformSettings(platform, platformSku);
+        Logger.Error($"LoadPlatformSettings({platform}, {platformSku}) 失败: {ex.Message}");
+        return null;
       }
     }
 
-    // 官方列表含有字符串外的 // 注释；JavaScriptSerializer 不支持注释，需先安全移除。
-    static string StripJsonComments(string json) {
-      var result = new StringBuilder(json.Length);
-      bool inString = false;
-      bool escaped = false;
-      for (int i = 0; i < json.Length; i++) {
-        char c = json[i];
-        if (inString) {
-          result.Append(c);
-          if (escaped) escaped = false;
-          else if (c == '\\') escaped = true;
-          else if (c == '"') inString = false;
-          continue;
-        }
-        if (c == '"') {
-          inString = true;
-          result.Append(c);
-        } else if (c == '/' && i + 1 < json.Length && json[i + 1] == '/') {
-          i += 2;
-          while (i < json.Length && json[i] != '\r' && json[i] != '\n') i++;
-          i--;
-        } else if (c == '/' && i + 1 < json.Length && json[i + 1] == '*') {
-          i += 2;
-          while (i + 1 < json.Length && (json[i] != '*' || json[i + 1] != '/')) {
-            if (json[i] == '\r' || json[i] == '\n') result.Append(json[i]);
-            i++;
-          }
-          i++;
-        } else {
-          result.Append(c);
-        }
-      }
-      return result.ToString();
-    }
-
-    static bool TryGetFixedPlatformSku(string ssid, out string fixedSku) {
-      fixedSku = null;
-      lock (platformSkuEntriesLock) {
-        if (platformSkuEntries == null) {
-          string json = ReadEmbeddedResourceText(typeof(DeviceModel).Assembly,
-            "HP.Omen.Core.Model.Device.JSON.PerformancePlatformList.json");
-          platformSkuEntries = new JavaScriptSerializer()
-            .Deserialize<List<PlatformSkuEntry>>(StripJsonComments(json));
-        }
-        var entry = platformSkuEntries.FirstOrDefault(x =>
-          string.Equals(x.SSID, ssid, StringComparison.Ordinal));
-        if (entry == null || entry.HasDynamicSku)
-          return false;
-        fixedSku = entry.Sku;
-        return true;
-      }
-    }
-
-    static string GetPlatformSkuWithFallback(string ssid) {
+    static int GetPhysicalCpuCoreCount() {
+      int totalCores = 0;
       try {
-        string fixedSku;
-        if (TryGetFixedPlatformSku(ssid, out fixedSku)) {
-          // 保持官方 GetPlatformSku 的缓存副作用，供后续性能控制功能使用。
-          PerformanceControlGlobalSettings.LastLoadedJsonSku = fixedSku;
-          PerformanceControlGlobalSettings.LoadedJsonSku = fixedSku;
-          return fixedSku;
+        using (var searcher = new ManagementObjectSearcher("SELECT NumberOfCores FROM Win32_Processor"))
+        using (var collection = searcher.Get()) {
+          foreach (ManagementObject obj in collection) {
+            if (obj["NumberOfCores"] != null)
+              totalCores += Convert.ToInt32(obj["NumberOfCores"]);
+          }
         }
+      } catch { }
+      return totalCores;
+    }
+
+    static string ResolvePlatformSku(string ssid) {
+      if (string.IsNullOrEmpty(ssid))
+        return "";
+      try {
+        Assembly deviceAssembly = typeof(DeviceModel).Assembly;
+        string json;
+        using (var stream = deviceAssembly.GetManifestResourceStream(
+                   "HP.Omen.Core.Model.Device.JSON.PerformancePlatformList.json")) {
+          if (stream == null)
+            return "";
+          using (var reader = new StreamReader(stream))
+            json = reader.ReadToEnd();
+        }
+
+        JArray entries = JArray.Parse(json);
+        JObject entry = entries.OfType<JObject>()
+          .FirstOrDefault(x => string.Equals((string)x["SSID"], ssid, StringComparison.Ordinal));
+        if (entry == null)
+          return "";
+
+        string baseSku = (string)entry["Sku"];
+        string cpuPart = (string)entry["DefaultSkuCpuPart"];
+        var cpuPairs = entry["GetSkuCpuPart"] as JArray;
+        if (cpuPairs != null && cpuPairs.Count > 0) {
+          int coreCount = GetPhysicalCpuCoreCount();
+          foreach (JObject pair in cpuPairs.OfType<JObject>()) {
+            int? pairCores = (int?)pair["CpuCores"];
+            if (pairCores.HasValue && pairCores.Value == coreCount) {
+              cpuPart = (string)pair["Sku"];
+              break;
+            }
+          }
+        }
+
+        string gpuPart = (string)entry["DefaultSkuGpuPart"];
+        var gpuPairs = entry["GetSkuGpuPart"] as JArray;
+        if (gpuPairs != null && gpuPairs.Count > 0) {
+          string nvGpu = GetAllGpuNamesList()
+            .FirstOrDefault(n => n.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0);
+          if (!string.IsNullOrEmpty(nvGpu)) {
+            foreach (JObject pair in gpuPairs.OfType<JObject>()) {
+              string match = (string)pair["Gpu"];
+              if (!string.IsNullOrEmpty(match) &&
+                  nvGpu.IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0) {
+                gpuPart = (string)pair["Sku"];
+                break;
+              }
+            }
+          }
+        }
+
+        string adapterPart = (string)entry["DefaultSkuAdapterPart"];
+        var adapterPairs = entry["GetSkuAdapterPart"] as JArray;
+        if (adapterPairs != null && adapterPairs.Count > 0) {
+          int adapterPower = GetAdapterPower();
+          if (adapterPower > 0) {
+            foreach (JObject pair in adapterPairs.OfType<JObject>()) {
+              int? threshold = (int?)pair["Adapter"];
+              if (threshold.HasValue && adapterPower >= threshold.Value)
+                adapterPart = (string)pair["Sku"];
+            }
+          }
+        }
+
+        string psuPart = (string)entry["DefaultSkuPsuPart"];
+        if (!string.IsNullOrEmpty(psuPart)) {
+          var featureBytes = DeviceModel.FeatureByte;
+          if (featureBytes != null) {
+            if (featureBytes.Contains("uP")) psuPart = "1300W";
+            else if (featureBytes.Contains("uN")) psuPart = "1200W";
+            else if (featureBytes.Contains("uM")) psuPart = "1000W";
+            else if (featureBytes.Contains("uJ")) psuPart = "850W";
+            else if (featureBytes.Contains("uH")) psuPart = "800W";
+            else if (featureBytes.Contains("uK")) psuPart = "600W";
+            else if (featureBytes.Contains("uG")) psuPart = "500W";
+          }
+        }
+
+        string irPart = null;
+        if ((bool?)entry["DistinguishIrAndBoard"] == true) {
+          bool useBoard = false;
+          if (!DeviceModel.IsDesktop && DeviceModel.IsCurrentPlatformAtOrAfter("26C1")) {
+            byte[] designData = GetSystemDesignData();
+            useBoard = designData != null && designData.Length > 10 &&
+              (designData[10] & 0x01) == 0 && (designData[10] & 0x02) != 0;
+          }
+          irPart = useBoard ? "Board" : "IR";
+        }
+
+        string result = baseSku;
+        if (!string.IsNullOrEmpty(cpuPart) && !string.IsNullOrEmpty(gpuPart))
+          result = cpuPart + "_" + gpuPart;
+        else if (!string.IsNullOrEmpty(cpuPart))
+          result = cpuPart;
+        else if (!string.IsNullOrEmpty(gpuPart))
+          result = gpuPart;
+
+        if (!string.IsNullOrEmpty(adapterPart)) result = (result ?? "") + "_" + adapterPart;
+        if (!string.IsNullOrEmpty(psuPart)) result = (result ?? "") + "_" + psuPart;
+        if (!string.IsNullOrEmpty(irPart)) result = (result ?? "") + "_" + irPart;
+
+        return result ?? "";
       } catch (Exception ex) {
-        Logger.Error($"固定 SKU 轻量查询失败，回退官方实现: {ex.Message}");
+        Logger.Error($"ResolvePlatformSku({ssid}) 失败: {ex.Message}");
+        return "";
       }
-      // 部分机型需按 CPU、GPU、适配器、电源状态等动态生成 SKU，继续使用官方逻辑。
-      return PerformanceControlHelper.GetPlatformSku(isInit: true);
     }
 
     /// <summary>
@@ -269,9 +249,8 @@ namespace OmenSuperHub {
         deviceDisplayName = DeviceModel.OmenPlatform.DisplayName;
         cycleNumber = DeviceModel.GetCycleNumber(DeviceModel.OmenPlatform.ProductNum.FirstOrDefault((SSIDInfo x) => x.SSID.Equals(DeviceModel.ThisSystemID)).Cycle);
         deviceType = DeviceModel.OmenPlatform.Name;
-        supportDojo = DeviceModel.OmenPlatform.Feature.Contains("DojoLighting");
         systemSSID = DeviceModel.ThisSystemID;
-        sku = GetPlatformSkuWithFallback(systemSSID);
+        sku = ResolvePlatformSku(systemSSID);
         SaveDeviceInfoToRegistry();
       } catch (Exception ex) {
         Logger.Error($"FetchAndCacheDeviceInfo 失败: {ex.Message}");
@@ -288,12 +267,11 @@ namespace OmenSuperHub {
             Logger.Info($"全新安装，暂不保存键值。");
             return;
           }
-          key.SetValue("DeviceDisplayName", deviceDisplayName, RegistryValueKind.String);
+          key.SetValue("DeviceDisplayName", deviceDisplayName ?? "", RegistryValueKind.String);
           key.SetValue("CycleNumber", cycleNumber, RegistryValueKind.DWord);
           key.SetValue("DeviceType", deviceType.ToString(), RegistryValueKind.String);
-          key.SetValue("SupportDojo", supportDojo ? 1 : 0, RegistryValueKind.DWord);
-          key.SetValue("SystemSSID", systemSSID, RegistryValueKind.String);
-          key.SetValue("Sku", sku, RegistryValueKind.String);
+          key.SetValue("SystemSSID", systemSSID ?? "", RegistryValueKind.String);
+          key.SetValue("Sku", sku ?? "", RegistryValueKind.String);
         }
       } catch (Exception ex) {
         Logger.Error($"SaveDeviceInfoToRegistry 失败: {ex.Message}");
@@ -323,29 +301,32 @@ namespace OmenSuperHub {
       ApplyLanguage(appLanguage);
     }
 
-    static void LoadColorModeSetting() {
-      colorMode = AppTheme.SystemMode;
-      try {
-        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\OmenSuperHub")) {
-          if (key != null)
-            colorMode = AppTheme.NormalizeMode(key.GetValue("ColorMode", AppTheme.SystemMode) as string);
-        }
-      } catch (Exception ex) {
-        Logger.Error($"LoadColorModeSetting: {ex.Message}");
-      }
-    }
-
     static void ApplyLanguage(string lang) {
       switch (lang) {
         case "zh-TW": Strings.Current = AppLanguage.TraditionalChinese; break;
         case "en": Strings.Current = AppLanguage.English; break;
         default: Strings.Current = AppLanguage.SimplifiedChinese; break;
       }
+      if (cleaningProgressForm != null && !cleaningProgressForm.IsDisposed) {
+        cleaningProgressForm.Text = Strings.CleanCreekTitle;
+        foreach (System.Windows.Forms.Button button in cleaningProgressForm.Controls.OfType<System.Windows.Forms.Button>())
+          button.Text = Strings.CleanCreekStopButton;
+      }
+    }
+
+    static bool IsSystemAccountId(string userId) {
+      if (string.IsNullOrWhiteSpace(userId))
+        return false;
+      string normalized = userId.Trim();
+      return string.Equals(normalized, "SYSTEM", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(normalized, @"NT AUTHORITY\SYSTEM", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(normalized, "S-1-5-18", StringComparison.OrdinalIgnoreCase);
     }
 
     // 任务已存在且关键定义未变化时直接复用，避免每次启动都向 Task Scheduler 重写。
     static bool IsAutoStartTaskCurrent(TaskService ts, string taskName, string exePath,
-        string arguments, TaskTriggerType triggerType, bool hidden, bool ignoreNewInstances) {
+        string arguments, TaskTriggerType triggerType, bool hidden, bool ignoreNewInstances,
+        bool requireSystemServiceAccount = false, string expectedLogonUser = null) {
       var existingTask = ts.FindTask(taskName);
       if (existingTask == null)
         return false;
@@ -370,6 +351,18 @@ namespace OmenSuperHub {
           actual.Settings.ExecutionTimeLimit != TimeSpan.Zero)
         return false;
 
+      if (requireSystemServiceAccount &&
+          (actual.Principal.LogonType != TaskLogonType.ServiceAccount ||
+           !IsSystemAccountId(actual.Principal.UserId)))
+        return false;
+
+      if (!string.IsNullOrWhiteSpace(expectedLogonUser)) {
+        var logonTrigger = actual.Triggers[0] as LogonTrigger;
+        if (logonTrigger == null ||
+            !string.Equals((logonTrigger.UserId ?? "").Trim(), expectedLogonUser.Trim(), StringComparison.OrdinalIgnoreCase))
+          return false;
+      }
+
       return !ignoreNewInstances || actual.Settings.MultipleInstances == TaskInstancesPolicy.IgnoreNew;
     }
 
@@ -377,10 +370,20 @@ namespace OmenSuperHub {
     static void AutoStartEnable() {
       string currentPath = AppDomain.CurrentDomain.BaseDirectory;
       string exePath = Path.Combine(currentPath, "OmenSuperHub.exe");
+      string expectedLogonUser = null;
+      if (Process.GetCurrentProcess().SessionId != 0) {
+        try {
+          string identityName = WindowsIdentity.GetCurrent().Name;
+          if (!string.IsNullOrWhiteSpace(identityName) && !IsSystemAccountId(identityName))
+            expectedLogonUser = identityName;
+        } catch { }
+      }
 
       using (TaskService ts = new TaskService()) {
-        if (IsAutoStartTaskCurrent(ts, "OmenSuperHub", exePath, null, TaskTriggerType.Boot, false, false) &&
-            IsAutoStartTaskCurrent(ts, "OmenSuperHub_Logon", exePath, "--relaunch", TaskTriggerType.Logon, true, true))
+        if (IsAutoStartTaskCurrent(ts, "OmenSuperHub", exePath, null, TaskTriggerType.Boot, false, false,
+              requireSystemServiceAccount: true) &&
+            IsAutoStartTaskCurrent(ts, "OmenSuperHub_Logon", exePath, "--relaunch", TaskTriggerType.Logon, true, true,
+              expectedLogonUser: expectedLogonUser))
           return;
 
         // ── 任务一：系统启动时以 SYSTEM 账户启动 ──────────────────────────
@@ -416,11 +419,8 @@ namespace OmenSuperHub {
         ));
 
         LogonTrigger logonTrigger = new LogonTrigger();
-        try {
-          string currentUser = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
-          if (!string.IsNullOrWhiteSpace(currentUser))
-            logonTrigger.UserId = currentUser;
-        } catch { }
+        if (!string.IsNullOrWhiteSpace(expectedLogonUser))
+          logonTrigger.UserId = expectedLogonUser;
         tdLogon.Triggers.Add(logonTrigger);
 
         tdLogon.Settings.Hidden = true; // 任务本身也隐藏
@@ -451,65 +451,12 @@ namespace OmenSuperHub {
       }
     }
 
-    static void RestoreCPUPower() {
-      // 恢复CPU功耗设定
-      if (cpuPower.Contains(" W")) {
-        int value = int.Parse(cpuPower.Replace(" W", "").Trim());
-        if (isCPUPowerControlSupported && value >= 10 && value <= 254) {
-          SetCpuPowerLimit((byte)value);
-        }
-      }
-    }
-
-    static void RestorePowerConfig() {
-      SetUnleashMode();
-      System.Threading.Tasks.Task.Delay(1000).ContinueWith(_ => {
-        RestoreCPUPower();
-        SetGpuPowerState(tgpPower == "on", ppabPower == "on", dState == "normal" ? 1 : 2);
-        if (tppPower.Contains(" W")) {
-          int value = int.Parse(tppPower.Replace(" W", "").Trim());
-          if (value >= 20 && value <= 254) {
-            SetConcurrentTdp((byte)value);
-          }
-        }
-      });
-    }
-
-    static void RestoreFanControl() {
-      if (fanControl == "auto") {
-        SetMaxFanSpeedOff();
-        fanControlTimer.Change(0, 1000);
-        UpdateCheckedState("fanControlGroup", Strings.FanAuto);
-      } else if (fanControl.Contains("max")) {
-        SetMaxFanSpeedOn();
-        fanControlTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        UpdateCheckedState("fanControlGroup", Strings.FanMax);
-      } else if (fanControl.Contains(" RPM")) {
-        SetMaxFanSpeedOff();
-        fanControlTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        int rpmValue = int.Parse(fanControl.Replace(" RPM", "").Trim());
-        SetFanLevel(rpmValue / 100, rpmValue / 100, Is3FanNb);
-        if (fanTrackBar != null) {
-          fanTrackBar.Value = rpmValue / 100;
-        }
-        UpdateCheckedState("fanControlGroup", Strings.SetFanSpeedSlider);
-      }
-    }
-
     static void InitMaxTemp() {
       maxCPUTemp = null;
       if (platformSettings != null) {
         int throttle = platformSettings.temperatureThrottlingPerformance;
         if (throttle > 0) {
           maxCPUTemp = throttle;
-        }
-        if (hasNVIDIAGpu) {
-          System.Threading.Tasks.Task.Run(() => {
-            throttle = GetGpuTemperatureTarget();
-            if (throttle > 50) {
-              maxGPUTemp = throttle;
-            }
-          });
         }
       }
     }
@@ -614,180 +561,69 @@ namespace OmenSuperHub {
       bool useSilentDefaults = filePath.IndexOf("silent", StringComparison.OrdinalIgnoreCase) >= 0;
       FanCurveProfile profile = CreateDefaultFanCurveProfile(useSilentDefaults);
       profile.Save(filePath);
-      LoadFanConfigFromLists(
-          profile.CpuPoints.Select(point => point.Temperature).ToList(),
-          profile.CpuPoints.Select(point => point.FanSpeed).ToList(),
-          profile.GpuPoints.Select(point => point.Temperature).ToList(),
-          profile.GpuPoints.Select(point => point.FanSpeed).ToList());
+      LoadFanConfigFromProfile(profile);
     }
 
     static void LoadFanConfig(string filePath) {
       string absoluteFilePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, filePath);
       if (!File.Exists(absoluteFilePath)) {
-        //Logger.Info($"{absoluteFilePath} not found.");
         LoadDefaultFanConfig(absoluteFilePath);
         return;
       }
 
-      string[] allLines = File.ReadAllLines(absoluteFilePath);
-      if (allLines.Length == 0) {
+      try {
+        string[] allLines = File.ReadAllLines(absoluteFilePath);
+        if (allLines.Length == 0)
+          throw new InvalidDataException(Strings.FanCurveInvalidFile);
+
+        FanCurveProfile profile = FanCurveProfile.Load(absoluteFilePath);
+        // Upgrade the pre-v1.9 style CSV while preserving both fan columns.
+        if (!allLines[0].Contains("=")) profile.Save(absoluteFilePath);
+        LoadFanConfigFromProfile(profile);
+      } catch (Exception ex) when (
+          ex is IOException ||
+          ex is UnauthorizedAccessException ||
+          ex is InvalidDataException) {
+        Logger.Error($"{absoluteFilePath} fan profile invalid ({ex.Message}), regenerating.");
         LoadDefaultFanConfig(absoluteFilePath);
-        return;
-      }
-
-      // 判断文件格式：若第一行包含'='则视为新格式，否则为旧CSV格式
-      bool isNewFormat = allLines[0].Contains('=');
-
-      if (isNewFormat) {
-        var cpuTempList = new List<int>();
-        var cpuSpeedList = new List<int>();
-        var gpuTempList = new List<int>();
-        var gpuSpeedList = new List<int>();
-
-        foreach (string line in allLines) {
-          if (string.IsNullOrWhiteSpace(line)) continue;
-          int eqIdx = line.IndexOf('=');
-          if (eqIdx < 0) continue;
-          string key = line.Substring(0, eqIdx).Trim();
-          string valueStr = line.Substring(eqIdx + 1).Trim();
-          var values = valueStr.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                               .Select(s => int.Parse(s.Trim()))
-                               .ToList();
-
-          switch (key) {
-            case "Fan_Table_CPU_Temperature_List":
-              cpuTempList = values;
-              break;
-            case "Fan_Table_CPU_Fan_Speed_List":
-              cpuSpeedList = values;
-              break;
-            case "Fan_Table_GPU_Temperature_List":
-              gpuTempList = values;
-              break;
-            case "Fan_Table_GPU_Fan_Speed_List":
-              gpuSpeedList = values;
-              break;
-          }
-        }
-
-        // 校验数据完整性
-        if (cpuTempList.Count == 0 || cpuSpeedList.Count == 0 ||
-            gpuTempList.Count == 0 || gpuSpeedList.Count == 0 ||
-            cpuTempList.Count != cpuSpeedList.Count ||
-            gpuTempList.Count != gpuSpeedList.Count) {
-          Logger.Error($"{absoluteFilePath} invalid new format, regenerating.");
-          LoadDefaultFanConfig(absoluteFilePath);
-          return;
-        }
-
-        LoadFanConfigFromLists(cpuTempList, cpuSpeedList, gpuTempList, gpuSpeedList);
-      } else {
-        // 旧格式：CPU,Fan1,Fan2,GPU,Fan1,Fan2 多行
-        var cpuTempList = new List<int>();
-        var cpuSpeedList = new List<int>();
-        var gpuTempList = new List<int>();
-        var gpuSpeedList = new List<int>();
-
-        try {
-          for (int i = 1; i < allLines.Length; i++) // 跳过标题行
-          {
-            var parts = allLines[i].Split(',');
-            if (parts.Length < 6) continue;
-            int cpuTemp = int.Parse(parts[0].Trim());
-            int cpuFan1 = int.Parse(parts[1].Trim()); // 我们取Fan1作为统一速度
-            int gpuTemp = int.Parse(parts[3].Trim());
-            int gpuFan1 = int.Parse(parts[4].Trim());
-
-            cpuTempList.Add(cpuTemp);
-            cpuSpeedList.Add(cpuFan1);
-            gpuTempList.Add(gpuTemp);
-            gpuSpeedList.Add(gpuFan1);
-          }
-        } catch {
-          Logger.Error($"{absoluteFilePath} parse error, regenerating.");
-          LoadDefaultFanConfig(absoluteFilePath);
-          return;
-        }
-
-        if (cpuTempList.Count == 0 || gpuTempList.Count == 0) {
-          LoadDefaultFanConfig(absoluteFilePath);
-          return;
-        }
-
-        // 将旧格式转换为新格式并覆盖写入
-        var newLines = new List<string>
-        {
-            "Fan_Table_CPU_Temperature_List=" + string.Join(",", cpuTempList),
-            "Fan_Table_CPU_Fan_Speed_List=" + string.Join(",", cpuSpeedList),
-            "Fan_Table_GPU_Temperature_List=" + string.Join(",", gpuTempList),
-            "Fan_Table_GPU_Fan_Speed_List=" + string.Join(",", gpuSpeedList)
-        };
-        File.WriteAllLines(absoluteFilePath, newLines);
-
-        LoadFanConfigFromLists(cpuTempList, cpuSpeedList, gpuTempList, gpuSpeedList);
       }
     }
 
-    static void LoadFanConfigFromLists(List<int> cpuTempList, List<int> cpuSpeedList,
-                                   List<int> gpuTempList, List<int> gpuSpeedList) {
-      lock (CPUTempFanMap) {
-        CPUTempFanMap.Clear();
-        GPUTempFanMap.Clear();
-
-        for (int i = 0; i < cpuTempList.Count; i++) {
-          int speedRpm = cpuSpeedList[i];
-          CPUTempFanMap[cpuTempList[i]] = speedRpm; // 双风扇同速
-        }
-
-        for (int i = 0; i < gpuTempList.Count; i++) {
-          int speedRpm = gpuSpeedList[i];
-          GPUTempFanMap[gpuTempList[i]] = speedRpm;
-        }
+    static void LoadFanConfigFromProfile(FanCurveProfile profile) {
+      var cpuFan1Map = new SortedDictionary<float, int>();
+      var cpuFan2Map = new SortedDictionary<float, int>();
+      var gpuFan1Map = new SortedDictionary<float, int>();
+      var gpuFan2Map = new SortedDictionary<float, int>();
+      foreach (FanCurvePoint point in profile.CpuPoints) {
+        cpuFan1Map[point.Temperature] = point.Fan1Speed;
+        cpuFan2Map[point.Temperature] = point.Fan2Speed;
       }
+      foreach (FanCurvePoint point in profile.GpuPoints) {
+        gpuFan1Map[point.Temperature] = point.Fan1Speed;
+        gpuFan2Map[point.Temperature] = point.Fan2Speed;
+      }
+      CPUTempFanMap = cpuFan1Map;
+      CPUTempFan2Map = cpuFan2Map;
+      GPUTempFanMap = gpuFan1Map;
+      GPUTempFan2Map = gpuFan2Map;
     }
 
-    // Get fan speed for CPU and GPU and return the maximum
+    // Each physical fan uses the maximum of its own CPU and GPU curve.
     // 使用平滑后的温度查表，保证高中低档响应速度生效；实时档下平滑温度==原始温度
     // 只有对应监控开启且温度已完成初始化时，才参与风扇转速计算
-    static int GetFanSpeedForTemperature() {
-      if (CPUTempFanMap.Count == 0 || GPUTempFanMap.Count == 0) return 0;
-
-      // 首次获取到真实温度数据前不进行转速控制，fanControlTimer处理-100将直接return
-      int resultSpeed = -100;
-
-      if (tempReady && monitorCPU && cpuTempReady) {
-        int cpuFanSpeed = GetFanSpeedForSpecificTemperature(smoothedCPUTemp, CPUTempFanMap);
-        resultSpeed = Math.Max(resultSpeed, cpuFanSpeed);
-      }
-
-      if (tempReady && monitorGPU && gpuTempReady) {
-        int gpuFanSpeed = GetFanSpeedForSpecificTemperature(smoothedGPUTemp, GPUTempFanMap);
-        resultSpeed = Math.Max(resultSpeed, gpuFanSpeed);
-      }
-
-      // 获取不到温度时使用传感器温度备用
-      if (monitorCPU && !monitorGPU) {
-        if (CPUPower == 0 && isAmbientSensorSupported) {
-          resultSpeed = GetFanSpeedForSpecificTemperature(GetFittingTemperature(), CPUTempFanMap);
-        }
-      }
-
-      return resultSpeed;
-    }
-
     static bool IsBuiltInPreset(string presetKey) {
       return presetKey == "PresetExtreme" || presetKey == "PresetGpuPriority" || presetKey == "PresetLightUse";
     }
 
     static bool IsMonitorMetricConfig(string configName) {
-      return configName == "ShowCPUTemp" || configName == "ShowCPUPower" || configName == "ShowCPUFrequency" ||
-             configName == "ShowGPUTemp" || configName == "ShowGPUPower" || configName == "ShowGPUFrequency";
+      return configName == "ShowCPUTemp" || configName == "ShowCPUPower" ||
+             configName == "ShowGPUTemp" || configName == "ShowGPUPower";
     }
 
     static void SaveConfig(string configName = null) {
       // 内置预设下调整设置时，不再强制切换到 Custom1，直接保存注册表（不关联任何预设子键）
       try {
-        // 六项监控显示开关在自定义预设下只写入当前预设，避免污染内置预设的全局值。
+        // 四项监控显示开关在自定义预设下只写入当前预设，避免污染内置预设的全局值。
         if (!IsBuiltInPreset(currentPreset) && IsMonitorMetricConfig(configName)) {
           SavePresetToRegistry(currentPreset);
           return;
@@ -807,17 +643,9 @@ namespace OmenSuperHub {
               key.SetValue("TgpPower", tgpPower);
               key.SetValue("PpabPower", ppabPower);
               key.SetValue("DState", dState);
-              if (hasNVIDIAGpu) {
-                key.SetValue("GpuCoreOverclock", gpuCoreOverclock);
-                key.SetValue("GpuMemoryOverclock", gpuMemoryOverclock);
-                key.SetValue("GpuClock", gpuClock);
-                key.SetValue("MaxFrameRate", maxFrameRate);
-                key.SetValue("DBVersion", DBVersion);
-              }
               key.SetValue("AutoStart", autoStart);
               key.SetValue("AlreadyRead", alreadyRead);
               key.SetValue("CustomIcon", customIcon);
-              key.SetValue("ColorMode", colorMode);
               key.SetValue("OmenKey", omenKey);
               key.SetValue("OmenKeyAppPath", omenKeyAppPath);
               key.SetValue("OmenKeyAppName", omenKeyAppName);
@@ -832,10 +660,8 @@ namespace OmenSuperHub {
               if (IsBuiltInPreset(currentPreset)) {
                 key.SetValue("ShowCPUTemp", showCPUTemp);
                 key.SetValue("ShowCPUPower", showCPUPower);
-                key.SetValue("ShowCPUFrequency", showCPUFrequency);
                 key.SetValue("ShowGPUTemp", showGPUTemp);
                 key.SetValue("ShowGPUPower", showGPUPower);
-                key.SetValue("ShowGPUFrequency", showGPUFrequency);
               }
               key.SetValue("FloatingBarLoc", floatingBarLoc);
               key.SetValue("FloatingBar", floatingBar);
@@ -845,12 +671,7 @@ namespace OmenSuperHub {
               key.SetValue("AutoFanProtect", autoFanProtect);
               key.SetValue("TppPower", tppPower);
               //key.SetValue("PL4Power", powerLimit4);
-              key.SetValue("IccMax", iccMax);
               key.SetValue("AcLoadLine", acLoadline);
-              key.SetValue("CpuVoltageCoreOffset", cpuVoltageCore);
-              key.SetValue("CpuVoltageCacheOffset", cpuVoltageCache);
-              key.SetValue("CpuVoltageWarned", cpuVoltageWarned);
-              key.SetValue("CpuVoltageResetGuideShown", cpuVoltageResetGuideShown);
               SavePresetToRegistry(currentPreset);
             } else {
               switch (configName) {
@@ -878,12 +699,6 @@ namespace OmenSuperHub {
                 case "CpuPower":
                   key.SetValue("CpuPower", cpuPower);
                   break;
-                case "GpuCoreOverclock":
-                  key.SetValue("GpuCoreOverclock", gpuCoreOverclock);
-                  break;
-                case "GpuMemoryOverclock":
-                  key.SetValue("GpuMemoryOverclock", gpuMemoryOverclock);
-                  break;
                 case "TgpPower":
                   key.SetValue("TgpPower", tgpPower);
                   break;
@@ -893,15 +708,6 @@ namespace OmenSuperHub {
                 case "DState":
                   key.SetValue("DState", dState);
                   break;
-                case "GpuClock":
-                  key.SetValue("GpuClock", gpuClock);
-                  break;
-                case "MaxFrameRate":
-                  key.SetValue("MaxFrameRate", maxFrameRate);
-                  break;
-                case "DBVersion":
-                  key.SetValue("DBVersion", DBVersion);
-                  break;
                 case "AutoStart":
                   key.SetValue("AutoStart", autoStart);
                   break;
@@ -910,9 +716,6 @@ namespace OmenSuperHub {
                   break;
                 case "CustomIcon":
                   key.SetValue("CustomIcon", customIcon);
-                  break;
-                case "ColorMode":
-                  key.SetValue("ColorMode", colorMode);
                   break;
                 case "OmenKey":
                   key.SetValue("OmenKey", omenKey);
@@ -950,17 +753,11 @@ namespace OmenSuperHub {
                 case "ShowCPUPower":
                   key.SetValue("ShowCPUPower", showCPUPower);
                   break;
-                case "ShowCPUFrequency":
-                  key.SetValue("ShowCPUFrequency", showCPUFrequency);
-                  break;
                 case "ShowGPUTemp":
                   key.SetValue("ShowGPUTemp", showGPUTemp);
                   break;
                 case "ShowGPUPower":
                   key.SetValue("ShowGPUPower", showGPUPower);
-                  break;
-                case "ShowGPUFrequency":
-                  key.SetValue("ShowGPUFrequency", showGPUFrequency);
                   break;
                 case "FloatingBarSize":
                   key.SetValue("FloatingBarSize", textSize);
@@ -983,23 +780,8 @@ namespace OmenSuperHub {
                 case "PL4Power":
                   //key.SetValue("PL4Power", powerLimit4);
                   break;
-                case "IccMax":
-                  key.SetValue("IccMax", iccMax);
-                  break;
                 case "AcLoadLine":
                   key.SetValue("AcLoadLine", acLoadline);
-                  break;
-                case "CpuVoltageCoreOffset":
-                  key.SetValue("CpuVoltageCoreOffset", cpuVoltageCore);
-                  break;
-                case "CpuVoltageCacheOffset":
-                  key.SetValue("CpuVoltageCacheOffset", cpuVoltageCache);
-                  break;
-                case "CpuVoltageWarned":
-                  key.SetValue("CpuVoltageWarned", cpuVoltageWarned);
-                  break;
-                case "CpuVoltageResetGuideShown":
-                  key.SetValue("CpuVoltageResetGuideShown", cpuVoltageResetGuideShown);
                   break;
                 case "AppLanguage":
                   key.SetValue("AppLanguage", appLanguage);
@@ -1008,9 +790,8 @@ namespace OmenSuperHub {
                   key.SetValue("AutoFanProtect", autoFanProtect);
                   break;
               }
-              if (configName == "FanTable" || configName == "FanControl" || configName == "TempSensitivity" || configName == "CpuPower" || configName == "TgpPower" || configName == "PpabPower" || configName == "DState" || configName == "GpuClock" || configName == "MaxFrameRate" || configName == "TppPower" || configName == "IccMax" || configName == "AcLoadLine" || configName == "CpuVoltageCoreOffset" || configName == "CpuVoltageCacheOffset" ||
-                  configName == "MonitorCPU" || configName == "MonitorGPU" || configName == "MonitorFan" || configName == "MonitorRefreshRate" || configName == "TempDisplayMode" ||
-                   configName == "GpuCoreOverclock" || configName == "GpuMemoryOverclock") {
+              if (configName == "FanTable" || configName == "FanControl" || configName == "TempSensitivity" || configName == "CpuPower" || configName == "TgpPower" || configName == "PpabPower" || configName == "DState" || configName == "TppPower" || configName == "AcLoadLine" ||
+                  configName == "MonitorCPU" || configName == "MonitorGPU" || configName == "MonitorFan" || configName == "MonitorRefreshRate" || configName == "TempDisplayMode") {
                 SavePresetToRegistry(currentPreset);
               }
             }
@@ -1035,18 +816,11 @@ namespace OmenSuperHub {
             fanControl = (string)key.GetValue("FanControl", "auto");
             tempSensitivity = (string)key.GetValue("TempSensitivity", "high");
             cpuPower = (string)key.GetValue("CpuPower", "null");
-            gpuCoreOverclock = (int)key.GetValue("GpuCoreOverclock", -1);
-            gpuMemoryOverclock = (int)key.GetValue("GpuMemoryOverclock", -1);
             tgpPower = (string)key.GetValue("TgpPower", "on");
             ppabPower = (string)key.GetValue("PpabPower", "on");
             dState = (string)key.GetValue("DState", "normal");
-            gpuClock = (int)key.GetValue("GpuClock", 0);
-            maxFrameRate = (int)key.GetValue("MaxFrameRate", -1);
             tppPower = (string)key.GetValue("TppPower", "null");
-            iccMax = (string)key.GetValue("IccMax", "null");
             acLoadline = (string)key.GetValue("AcLoadLine", "null");
-            cpuVoltageCore = (string)key.GetValue("CpuVoltageCoreOffset", cpuVoltageCore);
-            cpuVoltageCache = (string)key.GetValue("CpuVoltageCacheOffset", cpuVoltageCache);
           }
         } else {
           // 自定义预设：从子键读取
@@ -1056,18 +830,11 @@ namespace OmenSuperHub {
             fanControl = (string)key.GetValue("FanControl", fanControl);
             tempSensitivity = (string)key.GetValue("TempSensitivity", tempSensitivity);
             cpuPower = (string)key.GetValue("CpuPower", cpuPower);
-            gpuCoreOverclock = (int)key.GetValue("GpuCoreOverclock", -1);
-            gpuMemoryOverclock = (int)key.GetValue("GpuMemoryOverclock", -1);
             tgpPower = (string)key.GetValue("TgpPower", tgpPower);
             ppabPower = (string)key.GetValue("PpabPower", ppabPower);
             dState = (string)key.GetValue("DState", dState);
-            gpuClock = (int)key.GetValue("GpuClock", gpuClock);
-            maxFrameRate = (int)key.GetValue("MaxFrameRate", maxFrameRate);
             tppPower = (string)key.GetValue("TppPower", tppPower);
-            iccMax = (string)key.GetValue("IccMax", iccMax);
             acLoadline = (string)key.GetValue("AcLoadLine", acLoadline);
-            cpuVoltageCore = (string)key.GetValue("CpuVoltageCoreOffset", cpuVoltageCore);
-            cpuVoltageCache = (string)key.GetValue("CpuVoltageCacheOffset", cpuVoltageCache);
             monitorCPU = Convert.ToBoolean(key.GetValue("MonitorCPU", monitorCPU));
             if (hasNVIDIAGpu)
               monitorGPU = Convert.ToBoolean(key.GetValue("MonitorGPU", monitorGPU));
@@ -1084,40 +851,32 @@ namespace OmenSuperHub {
     static void LoadMonitorMetricSettings(string presetKey) {
       bool globalShowCPUTemp = true;
       bool globalShowCPUPower = true;
-      bool globalShowCPUFrequency = false;
       bool globalShowGPUTemp = true;
       bool globalShowGPUPower = true;
-      bool globalShowGPUFrequency = false;
 
       try {
         using (RegistryKey globalKey = Registry.CurrentUser.OpenSubKey(@"Software\OmenSuperHub")) {
           if (globalKey != null) {
             globalShowCPUTemp = Convert.ToBoolean(globalKey.GetValue("ShowCPUTemp", true));
             globalShowCPUPower = Convert.ToBoolean(globalKey.GetValue("ShowCPUPower", true));
-            globalShowCPUFrequency = Convert.ToBoolean(globalKey.GetValue("ShowCPUFrequency", false));
             globalShowGPUTemp = Convert.ToBoolean(globalKey.GetValue("ShowGPUTemp", true));
             globalShowGPUPower = Convert.ToBoolean(globalKey.GetValue("ShowGPUPower", true));
-            globalShowGPUFrequency = Convert.ToBoolean(globalKey.GetValue("ShowGPUFrequency", false));
           }
         }
 
         if (IsBuiltInPreset(presetKey)) {
           showCPUTemp = globalShowCPUTemp;
           showCPUPower = globalShowCPUPower;
-          showCPUFrequency = globalShowCPUFrequency;
           showGPUTemp = globalShowGPUTemp;
           showGPUPower = globalShowGPUPower;
-          showGPUFrequency = globalShowGPUFrequency;
           return;
         }
 
         using (RegistryKey presetKeyHandle = Registry.CurrentUser.OpenSubKey($@"Software\OmenSuperHub\{presetKey}")) {
           showCPUTemp = Convert.ToBoolean(presetKeyHandle?.GetValue("ShowCPUTemp", globalShowCPUTemp) ?? globalShowCPUTemp);
           showCPUPower = Convert.ToBoolean(presetKeyHandle?.GetValue("ShowCPUPower", globalShowCPUPower) ?? globalShowCPUPower);
-          showCPUFrequency = Convert.ToBoolean(presetKeyHandle?.GetValue("ShowCPUFrequency", globalShowCPUFrequency) ?? globalShowCPUFrequency);
           showGPUTemp = Convert.ToBoolean(presetKeyHandle?.GetValue("ShowGPUTemp", globalShowGPUTemp) ?? globalShowGPUTemp);
           showGPUPower = Convert.ToBoolean(presetKeyHandle?.GetValue("ShowGPUPower", globalShowGPUPower) ?? globalShowGPUPower);
-          showGPUFrequency = Convert.ToBoolean(presetKeyHandle?.GetValue("ShowGPUFrequency", globalShowGPUFrequency) ?? globalShowGPUFrequency);
         }
       } catch (Exception ex) {
         Logger.Error($"LoadMonitorMetricSettings({presetKey}): {ex.Message}");
@@ -1127,277 +886,114 @@ namespace OmenSuperHub {
     static void UpdateMonitorMetricCheckedStates() {
       SetMenuItemChecked("showCPUTempGroup", Strings.MonitorCpuTempLabel, showCPUTemp);
       SetMenuItemChecked("showCPUPowerGroup", Strings.MonitorCpuPowerLabel, showCPUPower);
-      SetMenuItemChecked("showCPUFrequencyGroup", Strings.MonitorCpuFrequencyLabel, showCPUFrequency);
       SetMenuItemChecked("showGPUTempGroup", Strings.MonitorGpuTempLabel, showGPUTemp);
       SetMenuItemChecked("showGPUPowerGroup", Strings.MonitorGpuPowerLabel, showGPUPower);
-      SetMenuItemChecked("showGPUFrequencyGroup", Strings.MonitorGpuFrequencyLabel, showGPUFrequency);
     }
 
-    // 启动早期只读取监控子进程所需配置，避免等待完整 RestoreConfig 后才创建子进程。
-    static void LoadStartupMonitorSettings() {
-      try {
-        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\OmenSuperHub")) {
-          if (key == null)
-            return;
-
-          string presetKey = (string)key.GetValue("CurrentPreset", "");
-          if (presetKey == "PresetCustom1" || presetKey == "PresetCustom2" || presetKey == "PresetCustom3") {
-            using (RegistryKey customKey = Registry.CurrentUser.OpenSubKey($@"Software\OmenSuperHub\{presetKey}")) {
-              if (customKey != null) {
-                ReadStartupMonitorValues(customKey);
-                return;
-              }
-            }
-          }
-          ReadStartupMonitorValues(key);
-        }
-      } catch (Exception ex) {
-        Logger.Error($"LoadStartupMonitorSettings: {ex.Message}");
-      }
-    }
-
-    static void ReadStartupMonitorValues(RegistryKey key) {
-      monitorCPU = Convert.ToBoolean(key.GetValue("MonitorCPU", monitorCPU));
-      monitorGPU = Convert.ToBoolean(key.GetValue("MonitorGPU", monitorGPU));
-      monitorRefreshRate = (string)key.GetValue("MonitorRefreshRate", monitorRefreshRate);
-      tempDisplayMode = (string)key.GetValue("TempDisplayMode", tempDisplayMode);
-    }
-
-    /// <summary>
-    /// 将当前内存中的预设字段应用到硬件，并同步更新菜单勾选状态。
-    /// 不读写注册表，可以在启动恢复和运行时切换预设时复用。
-    /// </summary>
+    // Render the current in-memory target. Programmatic values never invoke user edit handlers.
     static void ApplyPresetSettings(string presetKey) {
-      // 此后最大帧率以当前预设或注册表配置为准，后台驱动查询不得再覆盖。
-      maxFrameRateConfigRestored = true;
-      // 自定义预设特有字段：监控项、温度显示模式等
-      if (presetKey == "Restore" || presetKey == "PresetCustom1" || presetKey == "PresetCustom2" || presetKey == "PresetCustom3") {
-        if (presetKey == "Restore") {
-          try {
-            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\OmenSuperHub")) {
-              // Restore时已经判断过key
-              if (key != null) {
-                // 硬件监控：内置预设从主键读取，自定义预设已由 LoadPresetFields 覆盖
-                if (currentPreset == "PresetExtreme" || currentPreset == "PresetGpuPriority" || currentPreset == "PresetLightUse") {
-                  monitorCPU = Convert.ToBoolean(key.GetValue("MonitorCPU", true));
-                  if (hasNVIDIAGpu)
-                    monitorGPU = Convert.ToBoolean(key.GetValue("MonitorGPU", true));
-                  else
-                    monitorGPU = false;
-                  monitorFan = Convert.ToBoolean(key.GetValue("MonitorFan", false));
-                  monitorRefreshRate = (string)key.GetValue("MonitorRefreshRate", "low");
-                  tempDisplayMode = (string)key.GetValue("TempDisplayMode", "smoothed");
-                }
-              }
-            }
-          } catch (Exception ex) {
-            Logger.Error($"RestoreConfig: {ex.Message}");
-          }
-        }
-
+      using (uiUpdates.Enter()) {
         UpdateCheckedState("monitorCPUGroup", monitorCPU ? Strings.MonitorCpuOn : Strings.MonitorCpuOff);
         UpdateCheckedState("monitorGPUGroup", monitorGPU ? Strings.MonitorGpuOn : Strings.MonitorGpuOff);
         UpdateCheckedState("monitorFanGroup", monitorFan ? Strings.MonitorFanOn : Strings.MonitorFanOff);
 
-        bool wasMonitorRunning = hwMonitorProcess != null && !hwMonitorProcess.HasExited;
-        if (monitorCPU || monitorGPU) {
-          if (!wasMonitorRunning) {
-            cpuTempReady = gpuTempReady = tempReady = false;
-            StartHardwareMonitor();
-          } else {
-            if (!monitorCPU) { cpuTempReady = false; rawPowerCPU = 0f; CPUPower = 0f; }
-            if (!monitorGPU) { gpuTempReady = false; rawPowerGPU = 0f; GPUPower = 0f; }
-            SetCpuMonitorState(monitorCPU);
-            SetGpuMonitorState(monitorGPU);
-          }
-        } else {
-          if (wasMonitorRunning) {
-            cpuTempReady = gpuTempReady = tempReady = false;
-            StopHardwareMonitor();
-          }
-        }
+        if (!monitorCPU) cpuTempReady = false;
+        if (!monitorGPU) gpuTempReady = false;
 
         switch (monitorRefreshRate) {
           case "high":
-            tooltipUpdateTimer.Interval = 250; SetMonitorInterval(250);
             UpdateCheckedState("monitorRefreshGroup", Strings.MonitorRefreshHigh);
             break;
           default:
             monitorRefreshRate = "low";
-            tooltipUpdateTimer.Interval = 1000; SetMonitorInterval(1000);
             UpdateCheckedState("monitorRefreshGroup", Strings.MonitorRefreshLow);
             break;
         }
+        // 经统一入口设置轮询频率：电池供电时会被强制降频，
+        // 避免预设切换把电池降频结果覆盖掉。
+        ApplyAdaptivePollingInterval();
 
         UpdateCheckedState("tempDisplayGroup", tempDisplayMode == "raw" ? Strings.TempRaw : Strings.TempSmoothed);
         if (tempDisplayMode != "raw") tempDisplayMode = "smoothed";
-      }
 
-      // 风扇曲线
-      if (fanTable.Contains("cool")) {
-        LoadFanConfig("cool.txt");
-        UpdateCheckedState("fanTableGroup", Strings.FanCoolMode);
-      } else if (fanTable.Contains("silent")) {
-        LoadFanConfig("silent.txt");
-        UpdateCheckedState("fanTableGroup", Strings.FanSilentMode);
-      } else if (fanTable.Contains("custom")) {
-        LoadFanConfig("custom.txt");
-        UpdateCheckedState("fanTableGroup", Strings.FanCustomMode);
-      }
+        // Current curve selection (the immutable curve was loaded before rendering).
+        if (fanTable.Contains("cool")) {
 
-      // 风扇控制模式
-      if (fanControl == "auto") {
-        SetMaxFanSpeedOff();
-        fanControlTimer.Change(0, 1000);
-        UpdateCheckedState("fanControlGroup", Strings.FanAuto);
-      } else if (fanControl.Contains("max")) {
-        SetMaxFanSpeedOn();
-        fanControlTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        UpdateCheckedState("fanControlGroup", Strings.FanMax);
-      } else if (fanControl.Contains(" RPM")) {
-        SetMaxFanSpeedOff();
-        fanControlTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        int rpmValue = int.Parse(fanControl.Replace(" RPM", "").Trim());
-        SetFanLevel(rpmValue / 100, rpmValue / 100, Is3FanNb);
-        if (fanTrackBar != null) fanTrackBar.Value = rpmValue / 100;
-        UpdateCheckedState("fanControlGroup", Strings.SetFanSpeedSlider);
-      }
+          UpdateCheckedState("fanTableGroup", Strings.FanCoolMode);
+        } else if (fanTable.Contains("silent")) {
 
-      // 风扇响应速度
-      switch (tempSensitivity) {
-        case "realtime": respondSpeed = 1; UpdateCheckedState("tempSensitivityGroup", Strings.FanRespRealtime); break;
-        case "high": respondSpeed = 0.4f; UpdateCheckedState("tempSensitivityGroup", Strings.FanRespHigh); break;
-        case "medium": respondSpeed = 0.1f; UpdateCheckedState("tempSensitivityGroup", Strings.FanRespMedium); break;
-        case "low": respondSpeed = 0.04f; UpdateCheckedState("tempSensitivityGroup", Strings.FanRespLow); break;
-      }
+          UpdateCheckedState("fanTableGroup", Strings.FanSilentMode);
+        } else if (fanTable.Contains("custom")) {
 
-      // CPU 功耗
-      if (isCPUPowerControlSupported) {
-        if (cpuPower == "null") {
-          UpdateCheckedState("cpuPowerGroup", Strings.NotSet);
-        } else if (cpuPower == "max") {
-          SetCpuPowerLimit(254);
-          if (cpuPowerTrackBar != null) cpuPowerTrackBar.Value = 254;
-          UpdateCheckedState("cpuPowerGroup", Strings.SetCpuPowerSlider);
-        } else if (cpuPower.Contains(" W")) {
-          int value = int.Parse(cpuPower.Replace(" W", "").Trim());
-          if (value >= 5 && value <= 254) {
-            SetCpuPowerLimit((byte)value);
-            if (cpuPowerTrackBar != null) cpuPowerTrackBar.Value = value;
+          UpdateCheckedState("fanTableGroup", Strings.FanCustomMode);
+        }
+
+        // Fan mode is rendered here; the independent controller submits hardware targets.
+        if (fanControl == "auto") {
+
+          UpdateCheckedState("fanControlGroup", Strings.FanAuto);
+        } else if (fanControl.Contains("max")) {
+
+          UpdateCheckedState("fanControlGroup", Strings.FanMax);
+        } else if (fanControl.Contains(" RPM")) {
+
+          int rpmValue = int.Parse(fanControl.Replace(" RPM", "").Trim());
+          if (fanTrackBar != null) fanTrackBar.Value = Math.Max(fanTrackBar.Minimum, Math.Min(fanTrackBar.Maximum, rpmValue / 100));
+          UpdateCheckedState("fanControlGroup", Strings.SetFanSpeedSlider);
+        }
+
+        // 风扇响应速度
+        switch (tempSensitivity) {
+          case "realtime": respondSpeed = 1; UpdateCheckedState("tempSensitivityGroup", Strings.FanRespRealtime); break;
+          case "high": respondSpeed = 0.4f; UpdateCheckedState("tempSensitivityGroup", Strings.FanRespHigh); break;
+          case "medium": respondSpeed = 0.1f; UpdateCheckedState("tempSensitivityGroup", Strings.FanRespMedium); break;
+          case "low": respondSpeed = 0.04f; UpdateCheckedState("tempSensitivityGroup", Strings.FanRespLow); break;
+        }
+
+        // CPU 功耗：此处只做 UI 勾选与滑块，SetCpuPowerLimit 转交后台串行队列
+        if (isCPUPowerControlSupported) {
+          if (cpuPower == "null") {
+            UpdateCheckedState("cpuPowerGroup", Strings.NotSet);
+          } else if (cpuPower == "max") {
+            if (cpuPowerTrackBar != null) cpuPowerTrackBar.Value = 254;
             UpdateCheckedState("cpuPowerGroup", Strings.SetCpuPowerSlider);
-          }
-        }
-      }
-
-      // CPU 降电压：BIOS 仅 Core，XTU 直连 XTU3SERVICE；首次确认前不自动写入
-      if (CpuVoltageService.ParseOffset(cpuVoltageCore) == null)
-        UpdateCheckedState("cpuVoltageCoreGroup", Strings.NotSet);
-      if (CpuVoltageService.ParseOffset(cpuVoltageCache) == null)
-        UpdateCheckedState("cpuVoltageCacheGroup", Strings.NotSet);
-      CpuVoltageService.ApplyFromConfigAsync();
-
-      // GPU 电源状态
-      SetGpuPowerState(tgpPower == "on", ppabPower == "on", dState == "normal" ? 1 : 2);
-      UpdateCheckedState("tgpPowerGroup", tgpPower == "on" ? Strings.Enable : Strings.Disable);
-      UpdateCheckedState("ppabPowerGroup", ppabPower == "on" ? Strings.Enable : Strings.Disable);
-      UpdateCheckedState("dStateGroup", dState == "normal" ? Strings.Standard : Strings.LowPower);
-
-      // NVIDIA 专属
-      if (hasNVIDIAGpu) {
-        if (gpuCoreOverclockTrackBar != null) {
-          int coreValue = gpuCoreOverclock >= 0 ? gpuCoreOverclock : 0;
-          int coreIndex = Math.Max(gpuCoreOverclockTrackBar.Minimum, Math.Min(gpuCoreOverclockTrackBar.Maximum, coreValue / 15));
-          gpuCoreOverclockTrackBar.Value = coreIndex;
-          gpuCoreOverclockValueLabel.Text = string.Format(Strings.CurrentSliderValueTemp, $"{coreIndex * 15} MHz");
-        }
-        if (gpuMemoryOverclockTrackBar != null) {
-          int memValue = gpuMemoryOverclock >= 0 ? gpuMemoryOverclock : 0;
-          int memIndex = Math.Max(gpuMemoryOverclockTrackBar.Minimum, Math.Min(gpuMemoryOverclockTrackBar.Maximum, memValue / 100));
-          gpuMemoryOverclockTrackBar.Value = memIndex;
-          gpuMemoryOverclockValueLabel.Text = string.Format(Strings.CurrentSliderValueTemp, $"{memIndex * 100} MHz");
-        }
-
-        if (gpuCoreOverclock < 0) {
-          UpdateCheckedState("gpuCoreOverclockGroup", Strings.NotSet);
-        } else {
-          System.Threading.Tasks.Task.Run(() => SetCoreClockOffset(gpuCoreOverclock));
-          UpdateCheckedState("gpuCoreOverclockGroup", Strings.SetGpuCoreOverclockSlider);
-        }
-
-        if (gpuMemoryOverclock < 0) {
-          UpdateCheckedState("gpuMemoryOverclockGroup", Strings.NotSet);
-        } else {
-          System.Threading.Tasks.Task.Run(() => SetMemoryClockOffset(gpuMemoryOverclock));
-          UpdateCheckedState("gpuMemoryOverclockGroup", Strings.SetGpuMemoryOverclockSlider);
-        }
-
-        if (gpuClockTrackBar != null) {
-          if (gpuClock < gpuClockTrackBar.Minimum * 10) {
-            System.Threading.Tasks.Task.Run(() => SetGPUClockReset());
-            UpdateCheckedState("gpuClockGroup", Strings.Unlimited);
-          } else {
-            // 先按滑块范围及 10 MHz 粒度规范化，避免把越界旧配置直接下发给硬件。
-            int clockToApply = Math.Min(gpuClock, gpuClockTrackBar.Maximum * 10) / 10 * 10;
-            gpuClock = clockToApply;
-            gpuClockTrackBar.Value = clockToApply / 10;
-            gpuClockValueLabel.Text = string.Format(Strings.CurrentSliderValueTemp, $"{clockToApply} MHz");
-
-            // 使用局部快照，避免异步任务读取到后续变化的静态配置。
-            int clockSnapshot = clockToApply;
-            System.Threading.Tasks.Task.Run(() => SetGPUClockLimit(clockSnapshot));
-            SaveConfig("GpuClock");
-            UpdateCheckedState("gpuClockGroup", Strings.SetGpuClockSlider);
+          } else if (cpuPower.Contains(" W")) {
+            int value = int.Parse(cpuPower.Replace(" W", "").Trim());
+            if (value >= 5 && value <= 254) {
+              if (cpuPowerTrackBar != null) cpuPowerTrackBar.Value = Math.Max(cpuPowerTrackBar.Minimum, Math.Min(cpuPowerTrackBar.Maximum, value));
+              UpdateCheckedState("cpuPowerGroup", Strings.SetCpuPowerSlider);
+            }
           }
         }
 
-        if (nvidiaApiAvailable && maxFrameRateTrackBar != null) {
-          if (maxFrameRate >= 0) {
-            System.Threading.Tasks.Task.Run(() => NvApiWrapper.NVAPI_SetMaxFrameRate(maxFrameRate));
-            maxFrameRateTrackBar.Value = FrameRateToIndex(maxFrameRate);
-            UpdateCheckedState("maxFrameRateGroup", Strings.SetMaxFrameRateSlider);
-          } else {
-            // 驱动值由后台查询提供，避免在配置恢复主线程再次调用 NVAPI。
-            if (driverMaxFrameRate >= 0)
-              maxFrameRateTrackBar.Value = FrameRateToIndex(driverMaxFrameRate);
-            UpdateCheckedState("maxFrameRateGroup", Strings.NotSet);
-          }
+        // GPU 电源状态：此处只做 UI 勾选，SetGpuPowerState 转交后台串行队列
+        UpdateCheckedState("tgpPowerGroup", tgpPower == "on" ? Strings.Enable : Strings.Disable);
+        UpdateCheckedState("ppabPowerGroup", ppabPower == "on" ? Strings.Enable : Strings.Disable);
+        UpdateCheckedState("dStateGroup", dState == "normal" ? Strings.Standard : Strings.LowPower);
+
+        // AC Loadline：此处只做 UI 勾选，SetLoadLine 转交后台串行队列
+        if (acLoadline == "null") {
+          UpdateCheckedState("acLoadLineGroup", Strings.NotSet);
+        } else if (int.TryParse(acLoadline, out int llVal) && llVal >= 1) {
+          UpdateCheckedState("acLoadLineGroup", (180 - 10 * llVal).ToString());
         }
-      }
 
-      // IccMax
-      ApplyIccMaxFromConfig();
-
-      // AC Loadline
-      if (acLoadline == "null") {
-        UpdateCheckedState("acLoadLineGroup", Strings.NotSet);
-      } else if (int.TryParse(acLoadline, out int llVal) && llVal >= 1) {
-        SetLoadLine(llVal);
-        UpdateCheckedState("acLoadLineGroup", (180 - 10 * llVal).ToString());
-      }
-
-      // TPP 延迟 1s 应用，避免与其他设置冲突
-      string tppSnapshot = tppPower;
-      System.Threading.Tasks.Task.Delay(1000).ContinueWith(_ => {
-        if (tppSnapshot == "null") {
+        // TPP uses the same suppression scope as the other sliders.
+        if (tppPower == "null") {
           UpdateCheckedState("tppPowerGroup", Strings.NotSet);
-        } else if (tppSnapshot == "max") {
-          SetConcurrentTdp(254);
+        } else if (tppPower == "max") {
           if (tppTrackBar != null) tppTrackBar.Value = 254;
-        } else if (tppSnapshot.Contains(" W")) {
-          int value = int.Parse(tppSnapshot.Replace(" W", "").Trim());
-          if (value >= 20 && value <= 254) {
-            SetConcurrentTdp((byte)value);
-            if (tppTrackBar != null) tppTrackBar.Value = value;
+        } else if (tppPower.Contains(" W")) {
+          int tppValue = int.Parse(tppPower.Replace(" W", "").Trim());
+          if (tppValue >= 20 && tppValue <= 254) {
+            if (tppTrackBar != null) tppTrackBar.Value = tppValue;
             UpdateCheckedState("tppPowerGroup", Strings.SetTppSlider);
           }
         }
-      });
+        RefreshSliderLabels();
+      }
     }
 
-    /// <summary>
-    /// 切换预设时调用。设置内置预设的默认字段值（或从注册表读取自定义预设），
-    /// 保存到注册表，然后应用到硬件。
-    /// </summary>
     static void applyPresetLogic(string targetPreset) {
       currentPreset = targetPreset;
 
@@ -1408,26 +1004,22 @@ namespace OmenSuperHub {
 
         fanTable = "cool"; fanControl = "auto"; tempSensitivity = "high";
         tgpPower = "on"; ppabPower = "on"; dState = "normal";
-        gpuCoreOverclock = 120; gpuMemoryOverclock = targetPreset == "PresetExtreme" ? 400 : 0;
-        gpuClock = 0; iccMax = "null"; acLoadline = "null";
+        acLoadline = "null";
 
         switch (targetPreset) {
           case "PresetExtreme":
             cpuPower = $"{targetPL1Perf} W";
             tppPower = $"{targetPL1Perf} W";
-            maxFrameRate = 0;
             break;
           case "PresetGpuPriority":
             cpuPower = $"{targetPL1Default} W";
             tppPower = $"{targetPL1Perf} W";
-            maxFrameRate = 0;
             break;
           case "PresetLightUse":
             fanTable = "silent";
             cpuPower = $"{(int)(targetPL1Default * 0.6)} W";
             tppPower = "null";
             tgpPower = "off"; ppabPower = "off";
-            maxFrameRate = 60;
             break;
         }
       } else {
@@ -1444,9 +1036,12 @@ namespace OmenSuperHub {
       var item = FindMenuItemByName(trayIcon.ContextMenuStrip.Items, currentPreset);
       if (item != null)
         UpdateCheckedState("presetsGroup", null, item);
-      ApplyPresetSettings(targetPreset);                                 // 应用到硬件 + 刷新其余菜单
+      EnsureAutomaticMonitor();
+      LoadFanConfig(fanTable + ".txt");
+      ApplyPresetSettings(targetPreset);                                 // 先完成纯 UI 状态更新（菜单勾选/滑块/定时器调度）
       UpdateTrayIconText();
       UpdateFloatingText();
+      RequestPresetHardwareApply();                                     // UI 先行完成后，再调度后台串行硬件下发
     }
 
     /// <summary>
@@ -1482,20 +1077,18 @@ namespace OmenSuperHub {
             int targetPL1Default = (platformSettings?.NbPL1UpperBoundDefault > 0) ? platformSettings.NbPL1UpperBoundDefault : 55;
             fanTable = "cool"; fanControl = "auto"; tempSensitivity = "high";
             tgpPower = "on"; ppabPower = "on"; dState = "normal";
-            gpuCoreOverclock = 120; gpuMemoryOverclock = currentPreset == "PresetExtreme" ? 400 : 0;
-            gpuClock = 0; iccMax = "null"; acLoadline = "null";
-            cpuVoltageCore = "null"; cpuVoltageCache = "null";
+            acLoadline = "null";
             switch (currentPreset) {
               case "PresetExtreme":
-                cpuPower = $"{targetPL1Perf} W"; tppPower = $"{targetPL1Perf} W"; maxFrameRate = 0;
+                cpuPower = $"{targetPL1Perf} W"; tppPower = $"{targetPL1Perf} W";
                 break;
               case "PresetGpuPriority":
-                cpuPower = $"{targetPL1Default} W"; tppPower = $"{targetPL1Perf} W"; maxFrameRate = 0;
+                cpuPower = $"{targetPL1Default} W"; tppPower = $"{targetPL1Perf} W";
                 break;
               case "PresetLightUse":
                 fanTable = "silent";
                 cpuPower = $"{(int)(targetPL1Default * 0.6)} W"; tppPower = "null";
-                tgpPower = "off"; ppabPower = "off"; maxFrameRate = 60;
+                tgpPower = "off"; ppabPower = "off";
                 break;
             }
             // 用注册表中已保存的值覆盖（上次修改过的字段会被保留）
@@ -1503,62 +1096,29 @@ namespace OmenSuperHub {
             fanControl = (string)key.GetValue("FanControl", fanControl);
             tempSensitivity = (string)key.GetValue("TempSensitivity", tempSensitivity);
             cpuPower = (string)key.GetValue("CpuPower", cpuPower);
-            gpuCoreOverclock = (int)key.GetValue("GpuCoreOverclock", gpuCoreOverclock);
-            gpuMemoryOverclock = (int)key.GetValue("GpuMemoryOverclock", gpuMemoryOverclock);
             tgpPower = (string)key.GetValue("TgpPower", tgpPower);
             ppabPower = (string)key.GetValue("PpabPower", ppabPower);
             dState = (string)key.GetValue("DState", dState);
-            gpuClock = (int)key.GetValue("GpuClock", gpuClock);
-            maxFrameRate = (int)key.GetValue("MaxFrameRate", maxFrameRate);
             tppPower = (string)key.GetValue("TppPower", tppPower);
-            iccMax = (string)key.GetValue("IccMax", iccMax);
             acLoadline = (string)key.GetValue("AcLoadLine", acLoadline);
-            cpuVoltageCore = (string)key.GetValue("CpuVoltageCoreOffset", cpuVoltageCore);
-            cpuVoltageCache = (string)key.GetValue("CpuVoltageCacheOffset", cpuVoltageCache);
           } else {
             LoadPresetFields(currentPreset);
           }
-          cpuVoltageWarned = (int)key.GetValue("CpuVoltageWarned", 0);
-          cpuVoltageResetGuideShown = (int)key.GetValue("CpuVoltageResetGuideShown", 0);
           LoadMonitorMetricSettings(currentPreset);
 
           var item = FindMenuItemByName(trayIcon.ContextMenuStrip.Items, currentPreset);
           if (item != null)
             UpdateCheckedState("presetsGroup", null, item);
-          ApplyPresetSettings("Restore");
-
-          // ── DB 版本（仅启动时处理）────────────────────────────────────────────
-          if (hasNVIDIAGpu && performanceControlMenu.Enabled) {
-            DBVersion = (int)key.GetValue("DBVersion", 2);
-            switch (DBVersion) {
-              case 1:
-                if (IsAbove50Series() || !powerOnline || !CheckDBVersion(1)) {
-                  DBVersion = 2;
-                  ChangeDBState(true);
-                  UpdateCheckedState("DBGroup", Strings.DbNormal);
-                } else {
-                  countDB = countDBInit + 60;
-                  // 启用DB驱动
-                  ChangeDBState(true);
-                  SetGpuPowerState(true, true);
-                  performanceControlMenu.Enabled = false;
-                  performanceControlMenu.ToolTipText = Strings.UnavailableReasonTip(countDB + 1);
-                  UpdateCheckedState("DBGroup", Strings.DbUnlocked);
-                }
-                break;
-              case 2:
-                UpdateCheckedState("DBGroup", Strings.DbNormal);
-                // 正常模式仍确保 NPCF 启用，但外部 pnputil 不再阻塞托盘和配置恢复。
-                System.Threading.Tasks.Task.Run(() => {
-                  try {
-                    ChangeDBState(true);
-                  } catch (Exception ex) {
-                    Logger.Error($"后台恢复 DB 正常状态失败: {ex.Message}");
-                  }
-                });
-                break;
-            }
+          if (IsBuiltInPreset(currentPreset)) {
+            monitorCPU = Convert.ToBoolean(key.GetValue("MonitorCPU", true));
+            monitorGPU = hasNVIDIAGpu && Convert.ToBoolean(key.GetValue("MonitorGPU", true));
+            monitorFan = Convert.ToBoolean(key.GetValue("MonitorFan", false));
+            monitorRefreshRate = (string)key.GetValue("MonitorRefreshRate", "low");
+            tempDisplayMode = (string)key.GetValue("TempDisplayMode", "smoothed");
           }
+          EnsureAutomaticMonitor();
+          LoadFanConfig(fanTable + ".txt");
+          ApplyPresetSettings("Restore");
 
           // ── 非预设配置项 ──────────────────────────────────────────────────────
           autoStart = (string)key.GetValue("AutoStart", "off");
@@ -1573,7 +1133,7 @@ namespace OmenSuperHub {
 
           customIcon = (string)key.GetValue("CustomIcon", "original");
           switch (customIcon) {
-            case "original": trayIcon.Icon = Properties.Resources.smallfan; UpdateCheckedState("customIconGroup", Strings.IconOriginal); break;
+            case "original": trayIcon.Icon = DefaultTrayIcon; UpdateCheckedState("customIconGroup", Strings.IconOriginal); break;
             case "custom": SetCustomIcon(); UpdateCheckedState("customIconGroup", Strings.IconCustom); break;
             case "dynamic": UpdateDynamicIcon(); UpdateCheckedState("customIconGroup", Strings.IconDynamic); break;
           }
@@ -1587,7 +1147,7 @@ namespace OmenSuperHub {
           RestoreOmenKeyAction();
 
           textSize = (int)key.GetValue("FloatingBarSize", 40);
-          if (textSizeTrackBar != null) textSizeTrackBar.Value = textSize / 4;
+          using (uiUpdates.Enter()) { if (textSizeTrackBar != null) textSizeTrackBar.Value = Math.Max(textSizeTrackBar.Minimum, Math.Min(textSizeTrackBar.Maximum, textSize / 4)); }
 
           floatingBarLoc = (string)key.GetValue("FloatingBarLoc", "left");
           UpdateCheckedState("floatingBarLocGroup", floatingBarLoc == "left" ? Strings.FloatingLocLeft : Strings.FloatingLocRight);
@@ -1616,6 +1176,7 @@ namespace OmenSuperHub {
 
           appLanguage = (string)key.GetValue("AppLanguage", "zh-CN");
           RestoreLanguageChecked();
+          RequestPresetHardwareApply();
         }
       } catch (Exception ex) {
         Logger.Error($"RestoreConfig: {ex.Message}");
@@ -1638,15 +1199,8 @@ namespace OmenSuperHub {
           key.SetValue("TgpPower", tgpPower);
           key.SetValue("PpabPower", ppabPower);
           key.SetValue("DState", dState);
-          key.SetValue("GpuCoreOverclock", gpuCoreOverclock);
-          key.SetValue("GpuMemoryOverclock", gpuMemoryOverclock);
-          key.SetValue("GpuClock", gpuClock);
-          key.SetValue("MaxFrameRate", maxFrameRate);
           key.SetValue("TppPower", tppPower);
-          key.SetValue("IccMax", iccMax);
           key.SetValue("AcLoadLine", acLoadline);
-          key.SetValue("CpuVoltageCoreOffset", cpuVoltageCore);
-          key.SetValue("CpuVoltageCacheOffset", cpuVoltageCache);
           key.SetValue("MonitorCPU", monitorCPU);
           if (hasNVIDIAGpu)
             key.SetValue("MonitorGPU", monitorGPU);
@@ -1655,10 +1209,8 @@ namespace OmenSuperHub {
           key.SetValue("TempDisplayMode", tempDisplayMode);
           key.SetValue("ShowCPUTemp", showCPUTemp);
           key.SetValue("ShowCPUPower", showCPUPower);
-          key.SetValue("ShowCPUFrequency", showCPUFrequency);
           key.SetValue("ShowGPUTemp", showGPUTemp);
           key.SetValue("ShowGPUPower", showGPUPower);
-          key.SetValue("ShowGPUFrequency", showGPUFrequency);
         }
       } catch { }
     }

@@ -107,20 +107,8 @@
     <Reference Include="HP.Omen.Core.Common">
       <HintPath>Resources\HP.Omen.Core.Common.dll</HintPath>
     </Reference>
-    <!-- XtuCommon/XtuInterface 由 Costura 嵌入 exe，单文件即可运行，无需额外携带 DLL。 -->
-    <Reference Include="XtuCommon">
-      <HintPath>Resources\XtuCommon.dll</HintPath>
-      <Private>True</Private>
-    </Reference>
-    <Reference Include="XtuInterface">
-      <HintPath>Resources\XtuInterface.dll</HintPath>
-      <Private>True</Private>
-    </Reference>
     <Reference Include="HP.Omen.Core.Model.Device">
       <HintPath>Resources\HP.Omen.Core.Model.Device.dll</HintPath>
-    </Reference>
-    <Reference Include="McuSDK2">
-      <HintPath>Resources\McuSDK2.dll</HintPath>
     </Reference>
     <Reference Include="Microsoft.Bcl.AsyncInterfaces, Version=10.0.0.9, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51, processorArchitecture=MSIL">
       <HintPath>packages\Microsoft.Bcl.AsyncInterfaces.10.0.9\lib\net462\Microsoft.Bcl.AsyncInterfaces.dll</HintPath>
@@ -153,14 +141,6 @@
     <Reference Include="Microsoft.Win32.Primitives, Version=4.0.2.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a, processorArchitecture=MSIL">
       <HintPath>packages\Microsoft.Win32.Primitives.4.3.0\lib\net46\Microsoft.Win32.Primitives.dll</HintPath>
       <Private>True</Private>
-      <Private>True</Private>
-    </Reference>
-    <Reference Include="NAudio.Core">
-      <HintPath>packages\NAudio.Core.2.2.1\lib\netstandard2.0\NAudio.Core.dll</HintPath>
-      <Private>True</Private>
-    </Reference>
-    <Reference Include="NAudio.Wasapi">
-      <HintPath>packages\NAudio.Wasapi.2.2.1\lib\netstandard2.0\NAudio.Wasapi.dll</HintPath>
       <Private>True</Private>
     </Reference>
     <Reference Include="Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed, processorArchitecture=MSIL">
@@ -238,8 +218,6 @@
       <Private>True</Private>
     </Reference>
     <Reference Include="System.Management" />
-    <Reference Include="System.ServiceModel" />
-    <Reference Include="System.ServiceProcess" />
     <Reference Include="System.Net.Sockets, Version=4.1.1.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a, processorArchitecture=MSIL">
       <HintPath>packages\System.Net.Sockets.4.3.0\lib\net46\System.Net.Sockets.dll</HintPath>
       <Private>True</Private>
@@ -295,7 +273,6 @@
       <HintPath>packages\System.Threading.Tasks.Extensions.4.6.3\lib\net462\System.Threading.Tasks.Extensions.dll</HintPath>
     </Reference>
     <Reference Include="System.ValueTuple" />
-    <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Windows.Forms.DataVisualization" />
     <Reference Include="System.Xaml" />
@@ -310,24 +287,7 @@
     <Reference Include="WindowsFormsIntegration" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="App\ThemeManager.cs" />
     <Compile Include="App\Logger.cs" />
-    <Compile Include="App\OmenLighting.cs" />
-    <Compile Include="App\Lighting\LightingModels.cs" />
-    <Compile Include="App\Lighting\LightingProtocols.cs" />
-    <Compile Include="App\Lighting\LightingProfileStore.cs" />
-    <Compile Include="App\Lighting\KeyboardLayoutCatalog.cs" />
-    <Compile Include="App\Lighting\NotebookLightingCatalog.cs" />
-    <Compile Include="App\Lighting\SerialLightingQueue.cs" />
-    <Compile Include="App\Lighting\PerKeyHardware.cs" />
-    <Compile Include="App\Lighting\PerKeyLightingAdapter.cs" />
-    <Compile Include="App\Lighting\ZoneLighting.cs" />
-    <Compile Include="App\Lighting\WasapiAudioLightingRunner.cs" />
-    <Compile Include="App\Lighting\NotebookLightingRuntime.cs" />
-    <Compile Include="App\Lighting\PerKeyLightingEditorForm.cs">
-      <SubType>Form</SubType>
-    </Compile>
-    <Compile Include="App\Lighting\LightingVisibility.cs" />
     <Compile Include="FloatingForm.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -335,26 +295,18 @@
     <Compile Include="FanCurveForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="CpuVoltage\BiosVoltageBackend.cs" />
-    <Compile Include="CpuVoltage\CpuVoltageModels.cs" />
-    <Compile Include="CpuVoltage\CpuVoltageService.cs" />
-    <Compile Include="CpuVoltage\XtuWcfBackend.cs" />
-    <Compile Include="IccMax\IccMaxService.cs" />
-    <Compile Include="IccMax\XtuIccMaxBackend.cs" />
-    <Compile Include="CpuVoltageResetGuideForm.cs">
-      <SubType>Form</SubType>
-    </Compile>
     <Compile Include="OmenHardware.cs" />
     <Compile Include="HelpForm.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="Program.Config.cs" />
-    <Compile Include="Program.CpuVoltage.cs" />
-    <Compile Include="Program.IccMax.cs" />
     <Compile Include="Program.Menu.cs" />
     <Compile Include="Program.OmenKey.cs" />
     <Compile Include="Properties\AssemblyVersion.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="App\Control\*.cs" />
+    <Compile Include="Program.Control.cs" />
+    <Compile Include="Program.Monitoring.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\Resources.Designer.cs">
       <AutoGen>True</AutoGen>
@@ -399,25 +351,7 @@
     </EmbeddedResource>
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="App\Lighting\Layouts\BrunobearKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.BrunobearKBKeysGlobalData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\CybugKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.CybugKBKeysGlobalData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\DojoKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.DojoKBKeysGlobalData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\DojoKBKeysGlobalData26C1.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.DojoKBKeysGlobalData26C1.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\DojoKBKeysJPData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.DojoKBKeysJPData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\DojoKBKeysJPData26C1.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.DojoKBKeysJPData26C1.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\HendricksKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.HendricksKBKeysGlobalData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\ModenaKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.ModenaKBKeysGlobalData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\ModenaKBKeysUKData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.ModenaKBKeysUKData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\QuakerKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.QuakerKBKeysGlobalData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\RalphKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.RalphKBKeysGlobalData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\StarmadeKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.StarmadeKBKeysGlobalData.json" />
-    <EmbeddedResource Include="App\Lighting\Layouts\VocoKBKeysGlobalData.json" LogicalName="OmenSuperHub.App.Lighting.Layouts.VocoKBKeysGlobalData.json" />
-    <EmbeddedResource Include="Resources\nvpcf_cat.CAT" />
-    <EmbeddedResource Include="Resources\nvpcf_sys.sys" />
     <None Include="Resources\smallfan.ico" />
-  </ItemGroup>
-  <ItemGroup>
-    <EmbeddedResource Include="Resources\nvpcf_inf.inf" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Resources\HP.Omen.Core.Api.dll" />
@@ -425,8 +359,6 @@
     <EmbeddedResource Include="Resources\HP.Omen.Core.Model.DataStructure.dll" />
     <EmbeddedResource Include="Resources\HP.Omen.Core.Model.Device.dll" />
     <EmbeddedResource Include="Resources\HP.Omen.Core.Utilities.dll" />
-    <EmbeddedResource Include="Resources\IntelXTUSDK.dll" />
-    <EmbeddedResource Include="Resources\McuSDK2.dll" />
     <EmbeddedResource Include="Resources\Microsoft.Extensions.ObjectPool.dll" />
     <EmbeddedResource Include="Resources\NvidiaApi.dll" />
     <EmbeddedResource Include="Resources\PerformanceControl.dll" />

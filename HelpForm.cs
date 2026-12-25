@@ -5,7 +5,7 @@ using System.Reflection;
 using System.Windows.Forms;
 
 namespace OmenSuperHub {
-  public partial class HelpForm : Form, IAppThemeAware {
+  public partial class HelpForm : Form {
     private static HelpForm _instance;
     private WebBrowser webBrowser;
 
@@ -30,11 +30,7 @@ namespace OmenSuperHub {
       webBrowser.Navigating += WebBrowser_Navigating;
       Controls.Add(webBrowser);
 
-      AppTheme.Apply(this);
-    }
-
-    void IAppThemeAware.ApplyAppTheme() {
-      if (webBrowser != null) LoadHelpContent();
+      LoadHelpContent();
     }
 
     private void WebBrowser_Navigating(object sender, WebBrowserNavigatingEventArgs e) {
@@ -86,42 +82,34 @@ namespace OmenSuperHub {
           break;
       }
 
-      AppThemePalette palette = AppTheme.Palette;
-      string textColor = ColorTranslator.ToHtml(palette.Text);
-      string backgroundColor = ColorTranslator.ToHtml(palette.Window);
-      string headingColor = ColorTranslator.ToHtml(palette.IsDark ? palette.Text : Color.FromArgb(44, 62, 80));
-      string accentColor = ColorTranslator.ToHtml(palette.Accent);
-      string borderColor = ColorTranslator.ToHtml(palette.Border);
-
       return $@"<!DOCTYPE html>
 <html>
 <head>
 <meta charset='utf-8'>
 <style>
     body {{
-        font-family: 'Segoe UI', 'Segoe UI Emoji', 'Microsoft YaHei UI', sans-serif;
+        font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
         font-size: 12pt;
         line-height: 1.5;
         margin: 16px;
-        color: {textColor};
-        background-color: {backgroundColor};
+        color: #1e1e1e;
+        background-color: #fefefe;
     }}
     h1 {{
         font-size: 1.6em;
         margin-top: 0;
-        color: {headingColor};
+        color: #2c3e50;
     }}
     h2 {{
         font-size: 1.3em;
         margin-top: 0.2em;
         margin-bottom: 0.4em;
-        color: {accentColor};
-        border-left: 5px solid {accentColor};
+        color: #2980b9;
+        border-left: 5px solid #2980b9;
         padding-left: 12px;
     }}
     .update-list {{
         padding: 0 16px;
-        background-color: {backgroundColor};
     }}
     .update-list p {{
         font-size: 1.1em;
@@ -134,7 +122,7 @@ namespace OmenSuperHub {
         padding-left: 10px;
     }}
     a {{
-        color: {accentColor};
+        color: #3498db;
         text-decoration: none;
     }}
     a:hover {{
@@ -143,7 +131,7 @@ namespace OmenSuperHub {
     hr {{
         margin: 20px 0;
         border: none;
-        border-top: 1px solid {borderColor};
+        border-top: 1px solid #ddd;
     }}
 </style>
 </head>
@@ -156,17 +144,13 @@ namespace OmenSuperHub {
     // 简体中文 HTML 内容
     private static string GetHelpHtml_ZH(Version version) {
       return $@"
-<h2>📦 OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} 更新说明</h2>
+<h2>OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} 更新说明</h2>
 <div class='update-list'>
-<p><strong>新增：</strong></p>
-<li>✨ 新增统一灯效控制，支持分区/单键 RGB、多种动画效果及音频脉冲</li>
-<li>✨ 新增颜色模式，支持浅色、深色和跟随系统（默认）<a href='https://github.com/breadeding/OmenSuperHub/issues/79'> (#79)</a></li>
 <p><strong>优化：</strong></p>
-<li>⚡ 优化启动流程，缩短启动关键路径并并行初始化硬件监控</li>
-<li>⚡ 移除过时的旧版清理逻辑</li>
+<li>优化启动流程，缩短启动关键路径并延迟加载本机信息</li>
+<li>移除过时的旧版清理逻辑，避免每次启动重复改写自启任务</li>
 <p><strong>修复：</strong></p>
-<li>🐛 修复跨会话实例冲突，改进登录及 RDP 场景下的单实例处理<a href='https://github.com/breadeding/OmenSuperHub/issues/110'> (#110)</a></li>
-<li>🐛 修复硬件监控启动时序，避免启动阶段状态不同步</li>
+<li>修复跨会话实例冲突，改进登录及 RDP 场景下的单实例处理<a href='https://github.com/breadeding/OmenSuperHub/issues/110'> (#110)</a></li>
 </div>
 
 <p>本项目已开源至 Github：<a href='https://github.com/breadeding/OmenSuperHub'>https://github.com/breadeding/OmenSuperHub</a></p>
@@ -187,16 +171,9 @@ namespace OmenSuperHub {
 <h2>三. “性能控制”菜单说明</h2>
 <p>(1) 图形模式等同于BIOS设置中的冷切换，热切换即NVIDIA Advanced Optimus；</p>
 <p>(2) PPab条件（Tpp）增加在CPU和GPU之间分配的总功率，为NVIDIA® Dynamic Boost提供更大的功率容量；</p>
-<p>(3) IccMax是CPU的最大电流限值；</p>
-<p>(4) AC Load Line通过调整CPU电压补偿负载下的电压降；</p>
-<p>(5) 显卡功耗=BTGP+CTGP+DB/Ppab，开启CTGP和DB才能获得最大GPU性能；</p>
-<p>(6) DB版本指设备管理器-NVIDIA Platform Controllers and Framework的驱动版本，解锁版本使用31.0.15.3730；</p>
-<p>(7) 点击“解锁版本”，程序会删除解锁版本之外的DB驱动并自动启用再禁用驱动完成解锁；</p>
-<p>(8) 系统重启后解锁会失效，使用解锁功能最好打开OSH开机自启；</p>
-<p>(9) 如果出现提示GPU功耗异常无法解锁，请尝试重新解锁；</p>
-<p>(10) 修改CPU功率会同时修改PL1与PL2；</p>
-<p>(11) 修改GPU频率限制能实现限制不同级别的功耗，注意该功能不是超频功能。</p>
-<p>(12) CPU降电压支持 BIOS 与 XTU 两条路径：BIOS 仅 Core；XTU 直连 XTU3SERVICE，可分别设置 Core/Cache，无需安装支持包。首次写入前会显示一次风险确认和 BIOS 重置指引（关机后长按电源键约 25 秒，松开后等待几分钟，BIOS将自动重置）；BIOS 写入后需重启生效，“不设置”不会写入电压。</p>
+<p>(3) AC Load Line通过调整CPU电压补偿负载下的电压降；</p>
+<p>(4) 显卡功耗=BTGP+CTGP+DB/Ppab，开启CTGP和DB才能获得最大GPU性能；</p>
+<p>(5) 修改CPU功率会同时修改PL1与PL2。</p>
 
 <h2>四. “硬件监控”菜单说明</h2>
 <p>(1) 可选择开启或关闭对应的监控信息，注意如果使用混合模式，在不使用GPU时应关闭GPU监控，否则可能会导致功耗增加。</p>
@@ -220,24 +197,19 @@ namespace OmenSuperHub {
 <p>(5) 设置开机自启后，程序会自动创建任务计划程序实现开机自启；</p>
 <p>(6) 关闭开机自启后，程序会清除任务计划程序；</p>
 <p>(7) “语言”菜单可切换简体中文、繁体中文和英语，重启后完全生效。</p>
-<p>(8) “颜色模式”支持浅色、深色和跟随系统（默认）；跟随系统时会随 Windows 应用颜色模式自动切换。</p>
 ";
     }
 
     // 繁体中文 HTML 内容
     private static string GetHelpHtml_TW(Version version) {
       return $@"
-<h2>📦 OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} 更新說明</h2>
+<h2>OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} 更新說明</h2>
 <div class='update-list'>
-<p><strong>新增：</strong></p>
-<li>✨ 新增統一燈效控制，支援分割區/單鍵 RGB、多種動畫效果及音頻脈衝</li>
-<li>✨ 新增顏色模式，支援淺色、深色和跟隨系統（預設）<a href='https://github.com/breadeding/OmenSuperHub/issues/79'> (#79)</a></li>
 <p><strong>優化：</strong></p>
-<li>⚡ 最佳化啟動流程，縮短啟動關鍵路徑並平行初始化硬體監控</li>
-<li>⚡ 移除過時的舊版清理邏輯</li>
+<li>最佳化啟動流程，縮短啟動關鍵路徑並延遲載入本機資訊</li>
+<li>移除過時的舊版清理邏輯，避免每次啟動重複改寫自啟任務</li>
 <p><strong>修復：</strong></p>
-<li>🐛 修復跨工作階段實例衝突，改善登入及 RDP 情境下的單實例處理<a href='https://github.com/breadeding/OmenSuperHub/issues/110'> (#110)</a></li>
-<li>🐛 修復硬體監控啟動時序，避免啟動階段狀態不同步</li>
+<li>修復跨工作階段實例衝突，改善登入及 RDP 情境下的單實例處理<a href='https://github.com/breadeding/OmenSuperHub/issues/110'> (#110)</a></li>
 </div>
 
 <p>本專案已開源至 Github：<a href='https://github.com/breadeding/OmenSuperHub'>https://github.com/breadeding/OmenSuperHub</a></p>
@@ -258,16 +230,9 @@ namespace OmenSuperHub {
 <h2>三. 「效能控制」選單說明</h2>
 <p>(1) 圖形模式等同於BIOS設定中的冷切換，熱切換即NVIDIA Advanced Optimus；</p>
 <p>(2) PPab條件（Tpp）增加在CPU和GPU之間分配的總功率，為NVIDIA® Dynamic Boost提供更大的功率容量；</p>
-<p>(3) IccMax是CPU的最大電流限值；</p>
-<p>(4) AC Load Line透過調整CPU電壓補償負載下的電壓降；</p>
-<p>(5) 顯示卡功耗=BTGP+CTGP+DB/Ppab，開啟CTGP和DB才能獲得最大GPU效能；</p>
-<p>(6) DB版本指設備管理員-NVIDIA Platform Controllers and Framework的驅動版本，解鎖版本使用31.0.15.3730；</p>
-<p>(7) 點擊「解鎖版本」，程式會刪除解鎖版本之外的DB驅動並自動啟用再禁用驅動完成解鎖；</p>
-<p>(8) 系統重啟後解鎖會失效，使用解鎖功能最好開啟OSH開機自啟；</p>
-<p>(9) 若出現GPU功耗異常無法解鎖，請嘗試重新解鎖；</p>
-<p>(10) 修改CPU功率會同時修改PL1與PL2；</p>
-<p>(11) 修改GPU頻率限制能限制不同級別的功耗，注意該功能不是超頻功能。</p>
-<p>(12) CPU降電壓支援 BIOS 與 XTU 兩條路徑：BIOS 僅 Core；XTU 直連 XTU3SERVICE，可分別設定 Core/Cache，無需安裝支援包。首次寫入前會顯示一次風險確認和 BIOS 重置指引（關機後長按電源鍵約 25 秒，鬆開後等待幾分鐘，BIOS將自動重置）；BIOS 寫入後需重新開機生效，「不設定」不會寫入電壓。</p>
+<p>(3) AC Load Line透過調整CPU電壓補償負載下的電壓降；</p>
+<p>(4) 顯示卡功耗=BTGP+CTGP+DB/Ppab，開啟CTGP和DB才能獲得最大GPU效能；</p>
+<p>(5) 修改CPU功率會同時修改PL1與PL2。</p>
 
 <h2>四. 「硬體監控」選單說明</h2>
 <p>(1) 可選擇開啟或關閉對應的監控訊息，注意如果使用混合模式，在不使用GPU時應關閉GPU監控，否則可能會導致功耗增加。</p>
@@ -291,24 +256,19 @@ namespace OmenSuperHub {
 <p>(5) 設定開機自啟後，程式會自動建立任務排程實現開機自啟；</p>
 <p>(6) 關閉開機自啟後，程式會清除任務排程；</p>
 <p>(7) 「語言」選單可切換簡體中文、繁體中文和英文，重啟後完全生效。</p>
-<p>(8) 「顏色模式」支援淺色、深色和跟隨系統（預設）；跟隨系統時會隨 Windows 應用程式顏色模式自動切換。</p>
 ";
     }
 
     // 英文 HTML 内容
     private static string GetHelpHtml_EN(Version version) {
       return $@"
-<h2>📦 OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} Changelog</h2>
+<h2>OmenSuperHub v{Assembly.GetExecutingAssembly().GetName().Version} Changelog</h2>
 <div class='update-list'>
-<p><strong>New Features:</strong></p>
-<li>✨ Added unified lighting controls with zone/per-key RGB, multiple animations, and audio pulse effects</li>
-<li>✨ Added Light, Dark, and Follow System (default) color modes<a href='https://github.com/breadeding/OmenSuperHub/issues/79'> (#79)</a></li>
 <p><strong>Improvements:</strong></p>
-<li>⚡ Shortened the startup critical path and overlapped hardware monitor initialization</li>
-<li>⚡ Removed obsolete legacy cleanup logic</li>
+<li>Shortened the startup critical path and deferred System Info loading</li>
+<li>Removed obsolete legacy cleanup logic and skipped redundant startup task rewrites</li>
 <p><strong>Fixes:</strong></p>
-<li>🐛 Fixed cross-session instance conflicts, improving single-instance behavior for sign-in and RDP scenarios<a href='https://github.com/breadeding/OmenSuperHub/issues/110'> (#110)</a></li>
-<li>🐛 Fixed hardware monitor startup synchronization</li>
+<li>Fixed cross-session instance conflicts, improving single-instance behavior for sign-in and RDP scenarios<a href='https://github.com/breadeding/OmenSuperHub/issues/110'> (#110)</a></li>
 </div>
 
 <p>This project is open-source on Github: <a href='https://github.com/breadeding/OmenSuperHub'>https://github.com/breadeding/OmenSuperHub</a></p>
@@ -329,16 +289,9 @@ namespace OmenSuperHub {
 <h2>3. Performance menu</h2>
 <p>(1) Graphics mode is equivalent to cold switching in BIOS settings, while hot switching is NVIDIA Advanced Optimus;</p>
 <p>(2) PPab (Tpp): increases total power budget between CPU and GPU for NVIDIA® Dynamic Boost;</p>
-<p>(3) IccMax: maximum CPU current limit for the voltage regulator;</p>
-<p>(4) AC Load Line: load-line calibration adjusts CPU voltage to compensate voltage droop;</p>
-<p>(5) GPU TDP = BTGP + CTGP + DB/Ppab. Enable CTGP and DB for maximum GPU performance;</p>
-<p>(6) DB version refers to the driver under Device Manager → Software Devices → NVIDIA Platform Controllers. Unlocked version uses 31.0.15.3730;</p>
-<p>(7) Clicking Unlocked removes other DB drivers and toggles enable/disable to lock the current power state (40-series or older only);</p>
-<p>(8) The unlock resets on reboot — enable autostart if you use this feature;</p>
-<p>(9) If the GPU power limit anomaly message appears, retry the unlock;</p>
-<p>(10) CPU power changes set both PL1 and PL2;</p>
-<p>(11) GPU clock limit reduces max GPU frequency (not overclocking).</p>
-<p>(12) CPU undervolting supports BIOS and XTU paths: BIOS controls Core only; XTU connects directly to XTU3SERVICE and can set Core/Cache independently, with no support pack required. Before the first write, a one-time risk confirmation and a BIOS reset guide appear (shut down, hold the power button for about 25 seconds, release it, wait a few minutes, and the BIOS will reset automatically). BIOS changes take effect after a reboot; Not set writes nothing.</p>
+<p>(3) AC Load Line: load-line calibration adjusts CPU voltage to compensate voltage droop;</p>
+<p>(4) GPU TDP = BTGP + CTGP + DB/Ppab. Enable CTGP and DB for maximum GPU performance;</p>
+<p>(5) CPU power changes set both PL1 and PL2.</p>
 
 <h2>4. HW Monitor menu</h2>
 <p>(1) You can choose to enable or disable the corresponding monitoring information. Note that if you are using hybrid mode, you should disable GPU monitoring when the GPU is not in use; otherwise, power consumption may increase.</p>
@@ -362,7 +315,6 @@ namespace OmenSuperHub {
 <p>(5) Autostart: creates a Task Scheduler entry to launch OSH at boot;</p>
 <p>(6) Disable autostart: removes the Task Scheduler entry;</p>
 <p>(7) Language: switch between Simplified Chinese, Traditional Chinese, and English. Restart to fully apply.</p>
-<p>(8) Color Mode: choose Light, Dark, or Follow System (default). Follow System tracks the Windows app color mode automatically.</p>
 ";
     }
   }
